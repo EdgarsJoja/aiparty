@@ -24,13 +24,47 @@ fn map_color(c: vt100::Color, default: Color, ansi: &[Color; 16]) -> Color {
 
 /// Draw the screen into `area`. Returns the cursor position if it should be shown.
 pub fn render_screen(buf: &mut Buffer, area: Rect, screen: &vt100::Screen, theme: &Theme) -> Option<(u16, u16)> {
+    let (rows, cols) = draw_rows(buf, area, screen, theme, 0);
+    if screen.hide_cursor() || screen.scrollback() > 0 {
+        return None;
+    }
+    let (cr, cc) = screen.cursor_position();
+    (cr < rows && cc < cols).then_some((area.x + cc, area.y + cr))
+}
+
+/// Draw the bottom of the screen into `area`: the rows ending at the last one
+/// with content (or the cursor), so a small area shows the latest output.
+pub fn render_screen_tail(buf: &mut Buffer, area: Rect, screen: &vt100::Screen, theme: &Theme) {
+    draw_rows(buf, area, screen, theme, tail_start(screen, area.height));
+}
+
+/// First row to show so that `height` rows end at the last row with content.
+pub fn tail_start(screen: &vt100::Screen, height: u16) -> u16 {
     let (rows, cols) = screen.size();
-    let rows = rows.get().min(area.height);
+    let (rows, cols) = (rows.get(), cols.get());
+    let filled = (0..rows)
+        .rev()
+        .find(|&r| (0..cols).any(|c| screen.cell(r, c).is_some_and(|cell| !cell.contents().trim().is_empty())));
+    let cursor = if screen.hide_cursor() {
+        None
+    } else {
+        Some(screen.cursor_position().0)
+    };
+    let last = filled.max(cursor).unwrap_or(0);
+    (last + 1).saturating_sub(height)
+}
+
+/// Draw screen rows from `first` on into `area`; returns (rows, cols) drawn.
+fn draw_rows(buf: &mut Buffer, area: Rect, screen: &vt100::Screen, theme: &Theme, first: u16) -> (u16, u16) {
+    let (rows, cols) = screen.size();
+    let rows = rows.get().saturating_sub(first).min(area.height);
     let cols = cols.get().min(area.width);
     for row in 0..rows {
         for col in 0..cols {
-            let Some(cell) = screen.cell(row, col) else { continue };
-            if cell.is_wide_continuation() {
+            let Some(cell) = screen.cell(first + row, col) else {
+                continue;
+            };
+            if cell.is_wide_continuation() || (cell.is_wide() && col + 1 >= cols) {
                 continue;
             }
             let mut fg = map_color(cell.fgcolor(), theme.fg, &theme.ansi);
@@ -58,11 +92,7 @@ pub fn render_screen(buf: &mut Buffer, area: Rect, screen: &vt100::Screen, theme
             }
         }
     }
-    if screen.hide_cursor() || screen.scrollback() > 0 {
-        return None;
-    }
-    let (cr, cc) = screen.cursor_position();
-    (cr < rows && cc < cols).then_some((area.x + cc, area.y + cr))
+    (rows, cols)
 }
 
 pub fn render_pane(f: &mut Frame, app: &App, area: Rect) {
@@ -223,5 +253,33 @@ mod tests {
             .find(|t| t.name == "github-light")
             .unwrap();
         assert!(crate::theme::contrast(light.ansi[7], light.bg) >= 3.0);
+    }
+
+    #[test]
+    fn tail_shows_the_latest_rows() {
+        let screen = |bytes: &[u8]| {
+            let mut p = vt100::Parser::new(NonZeroU16::new(10).unwrap(), NonZeroU16::new(20).unwrap(), 0);
+            p.process(bytes);
+            p
+        };
+        // output at the top, cursor right after it: show rows ending at the cursor
+        let p = screen(b"a\r\nb\r\nc\r\nd\r\n");
+        assert_eq!(tail_start(p.screen(), 2), 3); // rows 3 (d) and 4 (cursor)
+        // more room than content: start at the top
+        assert_eq!(tail_start(p.screen(), 8), 0);
+        // text below a hidden cursor counts; the cursor doesn't
+        let p = screen(b"\x1b[?25l\x1b[8;1Hprompt\x1b[1;1H");
+        assert_eq!(tail_start(p.screen(), 3), 5);
+        // blank screen, hidden cursor
+        let p = screen(b"\x1b[?25l");
+        assert_eq!(tail_start(p.screen(), 3), 0);
+        // drawing the tail puts the last row at the bottom of the area
+        let p = screen(b"one\r\ntwo\r\nthree");
+        let theme = crate::theme::builtin().remove(0);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 10, 2));
+        let area = buf.area;
+        render_screen_tail(&mut buf, area, p.screen(), &theme);
+        assert_eq!(buf[(0, 0)].symbol(), "t");
+        assert_eq!(buf[(2, 1)].symbol(), "r");
     }
 }

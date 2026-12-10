@@ -4,6 +4,7 @@ pub mod dir_picker;
 pub mod help;
 pub mod input;
 pub mod manager;
+pub mod overview;
 pub mod palette;
 pub mod settings;
 pub mod statusbar;
@@ -162,6 +163,7 @@ pub fn render(f: &mut Frame, app: &App) {
             Mode::Board(s) => board::render(f, app, s),
             Mode::Compose(s) => dialogs::render_compose(f, app, s),
             Mode::ChangeAgent(s) => dialogs::render_change_agent(f, app, s),
+            Mode::Overview(s) => overview::render(f, app, s),
         }
     }
     toast::render(f, app);

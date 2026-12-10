@@ -25,6 +25,11 @@ aiparty --no-restore
 
 ## Screenshots
 
+**Overview** (Alt+O): every tab of every workspace at a glance, each card showing the latest lines of its screen,
+its status and how long it has been working. Tab jumps to the next agent that needs you.
+
+![Overview](docs/screenshots/overview.png)
+
 **Workspaces** (Alt+M): every project gets its own set of tabs, with a live preview. A restored workspace starts its
 agents the first time you open it, and launching aiparty in a project folder opens that project's workspace.
 
@@ -61,6 +66,7 @@ The screenshots come from a scripted session of the real binary (`make screensho
 | Alt+↑ / Alt+↓ | previous / next workspace |
 | Alt+T / Alt+W / Alt+R | new / close / rename tab |
 | Alt+M | workspace manager (`n` new, `e` edit name + root folder, `d` delete, `/` filter) |
+| Alt+O | overview: live thumbnails of every tab (Enter opens, Tab jumps to the next tab needing you, `z` zoom, `x` message, `w` this workspace / all, `s` sort by urgency, `/` filter) |
 | Alt+P | command palette (actions, workspaces, tabs, themes) |
 | Alt+N | jump to the next tab that needs input |
 | Alt+B | message board (messages between tabs, approvals, shared notes) |

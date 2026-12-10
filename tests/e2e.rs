@@ -464,6 +464,53 @@ fn workspaces_start_lazily_and_launch_dir_picks_one() {
 }
 
 #[test]
+fn overview_shows_every_tab_and_opens_one() {
+    let dir = temp_dir("overview");
+    std::fs::create_dir_all(dir.join("data/aiparty")).unwrap();
+    let d = dir.display();
+    let tab = |t: &str| format!(r#"{{"title":"{t}","profile":"shell","cwd":"{d}"}}"#);
+    std::fs::write(
+        dir.join("data/aiparty/state.json"),
+        format!(
+            r#"{{"active_workspace":0,"workspaces":[{{"name":"alpha","root_dir":"{d}","active_tab":0,"tabs":[{},{}]}},{{"name":"beta","root_dir":"{d}","active_tab":0,"tabs":[{}]}}]}}"#,
+            tab("first-tab"),
+            tab("second-tab"),
+            tab("third-tab")
+        ),
+    )
+    .unwrap();
+    let h = Harness::start(&dir, &[]);
+    h.wait_for(" alpha ", 5);
+    h.text("echo thumb-$((6*7))\r");
+    h.wait_for("thumb-42", 3);
+
+    // Every tab of every workspace; beta's tabs haven't started.
+    h.send(b"\x1bo"); // Alt+O
+    h.wait_for("Overview", 3);
+    let screen = h.screen();
+    for t in ["first-tab", "second-tab", "third-tab", "not started"] {
+        assert!(screen.contains(t), "{t} missing:\n{screen}");
+    }
+    // The thumbnail shows the tab's latest output.
+    assert!(screen.contains("│thumb-42"), "{screen}");
+
+    // `w`: only the current workspace.
+    h.text("w");
+    h.wait_gone("third-tab", 3);
+    h.text("w");
+    h.wait_for("third-tab", 3);
+
+    // Move to the second tab and open it.
+    h.send(RIGHT);
+    h.send(ENTER);
+    h.wait_gone("Overview", 3);
+    let title_row = h.screen().lines().nth(1).unwrap_or_default().to_string();
+    assert!(title_row.contains("second-tab"), "{}", h.screen());
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn tab_remembers_its_directory() {
     let dir = temp_dir("cwd");
     let h = Harness::start(&dir, &[]);
@@ -1033,6 +1080,12 @@ fn screenshots() {
     h.wait_for("New tab", 3);
     std::thread::sleep(Duration::from_millis(300));
     h.dump_cells(&out.join("new-tab.json"));
+    h.send(ESC);
+
+    h.send(b"\x1bo");
+    h.wait_for("Overview", 3);
+    std::thread::sleep(Duration::from_millis(300));
+    h.dump_cells(&out.join("overview.json"));
     h.send(ESC);
     h.quit();
     let _ = std::fs::remove_dir_all(&dir);

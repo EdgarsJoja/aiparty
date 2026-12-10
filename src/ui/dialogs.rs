@@ -1158,6 +1158,28 @@ impl ComposeState {
         st
     }
 
+    /// From the user to one tab of workspace `ws` (opened from the overview).
+    pub fn to_tab(app: &App, ws: usize, id: TabId) -> ComposeState {
+        let w = &app.workspaces[ws];
+        let targets: Vec<(TabId, String, bool)> = w
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.id, format!("{} {}  ({})", i + 1, t.title, t.profile), t.id == id))
+            .collect();
+        ComposeState {
+            ws,
+            source: None,
+            list_sel: targets.iter().position(|t| t.2).unwrap_or(0),
+            targets,
+            input: TextInput::default(),
+            include: 0,
+            immediate: false,
+            focus: 1,
+            error: None,
+        }
+    }
+
     fn source_title(&self, app: &App) -> Option<String> {
         let id = self.source?;
         app.workspaces

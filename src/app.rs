@@ -33,6 +33,7 @@ use crate::ui::dir_picker::{self, DirPickerState};
 use crate::ui::help::HelpState;
 use crate::ui::input::tildify;
 use crate::ui::manager::ManagerState;
+use crate::ui::overview::{self, OverviewState};
 use crate::ui::palette::PaletteState;
 use crate::ui::settings::SettingsState;
 use crate::ui::{self, dialogs, help, manager, palette, settings};
@@ -52,6 +53,7 @@ pub enum Mode {
     Board(BoardState),
     Compose(ComposeState),
     ChangeAgent(ChangeAgentState),
+    Overview(OverviewState),
 }
 
 impl Mode {
@@ -102,7 +104,7 @@ pub struct App {
     rx: Option<Receiver<AppEvent>>,
     next_id: TabId,
     pane: (u16, u16),
-    screen: Rect,
+    pub screen: Rect,
     should_quit: bool,
     dirty: bool,
     state_dirty: Option<Instant>,
@@ -881,6 +883,7 @@ impl App {
             Mode::Board(s) => board::handle_key(self, s, key),
             Mode::Compose(s) => dialogs::handle_compose(self, s, key),
             Mode::ChangeAgent(s) => dialogs::handle_change_agent(self, s, key),
+            Mode::Overview(s) => overview::handle_key(self, s, key),
         };
         match result {
             ModeResult::Keep => self.modes.push(mode),
@@ -953,6 +956,10 @@ impl App {
             }
             Action::RestartTab => self.restart_active(),
             Action::WorkspaceManager => self.modes.push(Mode::Manager(ManagerState::new(self.active_ws))),
+            Action::Overview => {
+                let st = OverviewState::new(self);
+                self.modes.push(Mode::Overview(st));
+            }
             Action::NewWorkspace => {
                 let st = WorkspaceFormState::new(self);
                 self.modes.push(Mode::WorkspaceForm(st));

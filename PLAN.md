@@ -271,7 +271,7 @@ Notifications, themes and the Settings screen are now part of v1 (above). These 
 3. **Split panes**: view 2–4 tabs side by side in a grid ("dashboard" mode) (split key still to be chosen).
 4. **Prompt snippets / templates**: a palette of saved prompts with variables (`{{file}}`), inserted into the active agent.
 5. **Workspace templates**: "Full-stack": claude in `./api`, codex in `./web`, a shell running `npm run dev`. One key spins the whole set up.
-6. **Overview mode**: a grid of live thumbnails of every tab across workspaces, showing status at a glance.
+6. ✅ **Overview mode** (Alt+O): a grid of live thumbnails of every tab across workspaces, showing status at a glance. Cards show the bottom of each screen; grouped by workspace or sorted by urgency; filter, zoom, message, restart or close from the grid. Follow-ups: an always-visible status strip, promoting marked cards to split panes (item 3), typing into a zoomed card.
 7. **Scrollback search & copy mode**: `/` search in the buffer, vim-style selection, copy via OSC 52.
 8. **Session transcripts**: optionally log each tab's output to a file, searchable later.
 9. **Git status in the tab bar**: changed-file count and branch per tab cwd.
