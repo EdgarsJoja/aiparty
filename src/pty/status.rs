@@ -19,9 +19,13 @@ pub const WORKING_WINDOW: Duration = Duration::from_millis(1500);
 pub const ECHO_WINDOW: Duration = Duration::from_millis(400);
 /// Screen must be quiet this long before prompt patterns are trusted.
 pub const SETTLE: Duration = Duration::from_millis(300);
+/// A program that prints nothing this long after starting counts as idle.
+pub const SILENT_START: Duration = Duration::from_secs(2);
 
 pub struct StatusInput<'a> {
     pub now: Instant,
+    /// When the process was started.
+    pub started: Instant,
     pub last_output: Option<Instant>,
     pub last_input: Option<Instant>,
     pub previous: AgentStatus,
@@ -34,7 +38,11 @@ pub fn detect(i: &StatusInput) -> AgentStatus {
         return AgentStatus::Exited(c);
     }
     let Some(last_out) = i.last_output else {
-        return AgentStatus::Starting;
+        return if i.now.saturating_duration_since(i.started) >= SILENT_START {
+            AgentStatus::Idle
+        } else {
+            AgentStatus::Starting
+        };
     };
     let recent = i.now.saturating_duration_since(last_out) < WORKING_WINDOW;
     let is_echo = i
@@ -68,6 +76,7 @@ mod tests {
     ) -> StatusInput<'a> {
         StatusInput {
             now,
+            started: now - Duration::from_secs(1),
             last_output: out,
             last_input: inp,
             previous: prev,
@@ -85,6 +94,12 @@ mod tests {
             detect(&input(now, None, None, AgentStatus::Starting, "", &pats)),
             AgentStatus::Starting
         );
+        // A silent program becomes idle after a while.
+        let silent = StatusInput {
+            started: t0,
+            ..input(now, None, None, AgentStatus::Starting, "", &pats)
+        };
+        assert_eq!(detect(&silent), AgentStatus::Idle);
         let recent = now - Duration::from_millis(200);
         assert_eq!(
             detect(&input(now, Some(recent), None, AgentStatus::Idle, "", &pats)),

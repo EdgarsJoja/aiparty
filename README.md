@@ -32,6 +32,9 @@ cargo run --release -- --no-restore
 | Alt+M | workspace manager (`n` new, `e` edit name + root folder, `d` delete, `/` filter) |
 | Alt+P | command palette (actions, workspaces, tabs, themes) |
 | Alt+N | jump to the next tab that needs input |
+| Alt+B | message board (messages between tabs, approvals, shared notes) |
+| Alt+X | send a message to other tabs |
+| Alt+A | change the agent of this tab (restarts it in its current folder) |
 | Alt+S | settings (Alt+, also works if your terminal passes it through) |
 | Alt+D | do-not-disturb |
 | Alt+PgUp / PgDn | scrollback (Esc to leave) |
@@ -44,11 +47,81 @@ the terminal supports it.
 
 ## Choosing folders
 
+Each tab remembers the folder you `cd` into: restarting the tab, restoring the session and the New tab dialog all
+use it (on Linux this works with any shell; elsewhere the shell needs to report its folder with OSC 7).
+
 Every folder field (workspace root, new-tab working directory) can be typed by hand (Tab completes) or picked
 interactively: press **Ctrl+O** or the **[ Browse… ]** button. In the picker, Enter/→ opens a folder, ←/Backspace goes
 up, typing filters (start with `.` to see hidden folders), and typing a path starting with `/` or `~` jumps there.
 Choose **✓ Use this folder** to confirm. Workspaces are edited from the manager with `e`; when the root changes, tabs
 that used the old root can follow it (effective when they restart).
+
+## Tabs talking to each other
+
+Tabs in the same workspace can share information, even when they run different agents in different folders.
+Every tab gets an `aiparty` command (aiparty's own folder is put first on the tab's `PATH`):
+
+```sh
+aiparty tabs                       # number, title, agent, folder, status of every tab
+aiparty send api "the schema changed, see note schema"   # by number, title or title prefix
+aiparty send 2,3 "…"  /  aiparty send --all "…"  /  git diff | aiparty send web -
+aiparty read web --lines 40        # end of another tab's screen
+aiparty note set schema "users.id is a uuid now"   # notes shared by the workspace (saved)
+aiparty note get schema  /  aiparty note list  /  aiparty note rm schema
+aiparty wait api                   # block until that tab is idle
+aiparty messages                   # recent messages
+```
+
+A message is **typed into the target tab once it is idle** (no output, no approval prompt, and you haven't typed in it
+for 2 s). Agents see it as `[aiparty] Message from tab "api" (claude, ~/src/api) — reply with: aiparty send "api" …`.
+For plain shells the header is left out, so `aiparty send 2 "make test"` simply runs the command.
+
+**Agents learn about this automatically.** When a tab starts, aiparty briefs the agent: Claude Code gets the briefing
+through `--append-system-prompt`, while Codex, Gemini, Aider and similar agents get it as their first message once
+they're idle. Each profile can change this (Settings → Agent profiles → briefing mode / args / header), and
+`aiparty agent-help` prints the briefing for agents that missed it.
+
+Agents you start **by hand in a shell tab** (type `claude` or `codex` at the prompt) are recognised too: aiparty
+checks the tab's foreground program about once a second, and when it matches an agent profile's command the tab
+behaves like that agent while it runs. The agent gets the briefing as its first message, incoming messages get the
+header, and its approval prompts are recognised. The status bar shows `shell → claude`. When the agent exits, the
+tab goes back to being a shell. You can turn this off with *Detect agents started from a shell* (Settings →
+Messaging). Linux only for now.
+
+**Approval.** Turn on *Require my approval for messages* (Settings → Messaging) to hold agent-sent messages until you
+approve them in the message board (Alt+B, `a` approve, `A` approve all, `x` reject). Each workspace can override this
+(manager → `e` → *Approve agent messages*: as in Settings / always / never). Messages you send yourself (Alt+X) are
+never held. Tabs with pending messages show `✉N` in the tab bar, and the status bar shows `N to approve`.
+
+Everything goes through a private Unix socket (`$XDG_RUNTIME_DIR/aiparty/<pid>.sock`, mode 0600); a tab can only
+see and message tabs of its own workspace.
+
+### Sandboxed agents (containers)
+
+An agent running in a container (for example a podman wrapper) can't run `aiparty` and can't reach its socket. This
+works without any setup: every agent profile (any profile with a command) is briefed, and the briefing explains a
+fallback. If the `aiparty` command isn't available, the agent writes blocks in its reply, and aiparty reads them off
+the screen. Marking a profile **Sandboxed** (Settings → Agent profiles) only makes the briefing blocks-only and
+shorter. For a tab that was already running before it was briefed, run **Brief this agent about aiparty** from the
+command palette (Alt+P). Agent profiles without their own needs-input pattern use the default ones, which cover
+approval and folder-trust prompts, so a briefing is never typed into such a prompt.
+
+```
+[[aiparty send 2]]
+please regenerate the API client
+[[/aiparty]]
+
+[[aiparty tabs]]   [[aiparty read web 40]]   [[aiparty note get spec]]   [[aiparty note list]]   [[aiparty messages]]
+[[aiparty note set spec]] … [[/aiparty]]     [[aiparty send all]] … [[/aiparty]]
+```
+
+Each block runs once. Answers to queries (`tabs`, `read`, `note get`…) and errors are typed back into the agent as a
+message starting with `[aiparty] Result of …`. Messages *to* the agent tell it to reply with a block. Approval and
+workspace scoping work exactly as they do for the CLI. Nothing inside the container needs to change.
+
+If you *can* change the container, the full CLI also works there: mount `$AIPARTY_SOCKET` at the same path, pass
+`AIPARTY_SOCKET`, `AIPARTY_TAB` and `AIPARTY_WORKSPACE`, and mount the `aiparty` binary. It needs a glibc image, or
+build a static one with `--target x86_64-unknown-linux-musl`.
 
 ## Notifications
 

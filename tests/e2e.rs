@@ -225,6 +225,311 @@ fn tabs_workspaces_and_persistence() {
 }
 
 #[test]
+fn tabs_message_each_other() {
+    let dir = temp_dir("messaging");
+    let h = Harness::start(&dir, &[]);
+    h.wait_for(" default ", 5);
+
+    // A second shell tab, then back to the first.
+    h.send(b"\x1bt");
+    h.wait_for("New tab", 3);
+    h.text("shell");
+    h.send(ENTER);
+    h.wait_gone("New tab", 3);
+    h.send(ALT_LEFT);
+
+    // The CLI is on PATH inside tabs and sees the workspace.
+    h.text("aiparty tabs\r");
+    h.wait_for("← you", 5);
+    h.wait_for("workspace \"default\"", 3);
+
+    // Send a command to tab 2; it runs there once tab 2 is idle.
+    // ($((…)) only expands in the receiving shell, so "hi-42" proves delivery.)
+    h.text("aiparty send 2 'echo hi-$((40+2))'\r");
+    h.wait_for("queued", 3);
+    h.send(ALT_RIGHT);
+    h.wait_for("hi-42", 10);
+
+    // Shared notes.
+    h.text("aiparty note set spec use-v2-api\r");
+    h.wait_for("saved note", 3);
+    h.send(ALT_LEFT);
+    h.text("clear; aiparty note get spec\r");
+    h.wait_for("use-v2-api", 3);
+
+    // Workspace override: agent messages need approval.
+    h.send(b"\x1bm");
+    h.wait_for("Workspaces", 3);
+    h.text("e");
+    h.wait_for("Edit workspace", 3);
+    h.send(DOWN);
+    h.send(DOWN);
+    h.send(DOWN);
+    h.text(" ");
+    h.wait_for("always", 3);
+    h.send(ENTER);
+    h.wait_gone("Edit workspace", 3);
+    h.send(ESC);
+    h.wait_gone("Preview", 3);
+
+    h.text("aiparty send 2 'echo ok-$((6*7))'\r");
+    h.wait_for("waiting for the user's approval", 3);
+    h.wait_for("1 to approve", 3);
+    h.wait_for("✉1", 3);
+    h.send(b"\x1bb"); // Alt+B
+    h.wait_for("Message board", 3);
+    h.wait_for("1 to approve", 3);
+    h.text("a");
+    h.send(ESC);
+    h.wait_gone("Message board", 3);
+    h.send(ALT_RIGHT);
+    h.wait_for("ok-42", 10);
+
+    // `aiparty wait` returns once the other tab is idle.
+    h.send(ALT_LEFT);
+    h.text("clear; aiparty wait 2 && echo waited-$((1+1))\r");
+    h.wait_for("waited-2", 10);
+
+    // The compose dialog (user messages never need approval).
+    h.send(b"\x1bx"); // Alt+X
+    h.wait_for("Send to tabs", 3);
+    h.text("echo composed-$((3+4))");
+    h.send(ENTER);
+    h.wait_gone("Send to tabs", 3);
+    h.send(ALT_RIGHT);
+    h.wait_for("composed-7", 10);
+
+    h.quit();
+    let state = std::fs::read_to_string(dir.join("data/aiparty/state.json")).unwrap();
+    assert!(
+        state.contains("use-v2-api") && state.contains("\"approval\": true"),
+        "{state}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn agent_started_from_shell_is_detected() {
+    let dir = temp_dir("detect");
+    // A fake "agent": prints every line it reads.
+    let agent = dir.join("fakeagent");
+    std::fs::write(
+        &agent,
+        "#!/bin/sh\nwhile IFS= read -r line; do echo \"got: $line\"; done\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(dir.join("cfg/aiparty")).unwrap();
+    std::fs::write(
+        dir.join("cfg/aiparty/config.toml"),
+        format!(
+            "[[profile]]\nname = \"shell\"\ncommand = \"\"\n\n[[profile]]\nname = \"fake\"\ncommand = \"{}\"\nicon = \"F\"\nbriefing = \"first-message\"\n",
+            agent.display()
+        ),
+    )
+    .unwrap();
+    let h = Harness::start(&dir, &[]);
+    h.wait_for(" default ", 5);
+    h.send(b"\x1bt");
+    h.wait_for("New tab", 3);
+    h.text("shell");
+    h.send(ENTER);
+    h.wait_gone("New tab", 3);
+    h.send(ALT_LEFT);
+
+    // Start the agent by hand in the shell tab: it is recognised and briefed.
+    h.text("./fakeagent\r");
+    h.wait_for("shell → fake", 5);
+    h.wait_for("got: - aiparty tabs", 10);
+
+    // Messages to it now carry the header.
+    h.send(ALT_RIGHT);
+    h.text("aiparty send 1 ping-1\r");
+    h.wait_for("queued", 3);
+    h.send(ALT_LEFT);
+    h.wait_for("got: [aiparty] Message from", 10);
+    h.wait_for("got: ping-1", 3);
+
+    // After the agent exits, the tab is a plain shell again.
+    h.send(b"\x04"); // Ctrl+D ends the agent
+    h.wait_gone("shell → fake", 5);
+    h.send(ALT_RIGHT);
+    h.text("aiparty send 1 'echo back-$((2+3))'\r");
+    h.send(ALT_LEFT);
+    h.wait_for("back-5", 10);
+    assert!(!h.screen().contains("got: echo back"), "{}", h.screen());
+
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tab_remembers_its_directory() {
+    let dir = temp_dir("cwd");
+    let h = Harness::start(&dir, &[]);
+    h.wait_for(" default ", 5);
+    h.text("mkdir -p sub/deeper && cd sub/deeper\r");
+    // The status bar follows the shell.
+    h.wait_for("sub/deeper │", 5);
+    // The new-tab dialog suggests it.
+    h.send(b"\x1bt");
+    h.wait_for("New tab", 3);
+    assert!(h.screen().contains("sub/deeper"), "{}", h.screen());
+    h.send(ESC);
+    h.wait_gone("New tab", 3);
+    h.text("cd ..\r"); // quit right after: the last cd must still be saved
+    h.quit();
+    let state = std::fs::read_to_string(dir.join("data/aiparty/state.json")).unwrap();
+    assert!(state.contains("sub\"") && !state.contains("deeper"), "{state}");
+
+    // Restored tabs start where they were.
+    let h = Harness::start(&dir, &[]);
+    h.text("pwd\r");
+    h.wait_for("/sub", 5);
+    assert!(
+        h.screen()
+            .lines()
+            .any(|l| l.trim_start_matches('│').trim_end_matches(['│', ' ']).ends_with("/sub")),
+        "{}",
+        h.screen()
+    );
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn change_agent_and_sandbox_bridge() {
+    let dir = temp_dir("bridge");
+    // A fake sandboxed agent: no aiparty CLI, it just prints the lines it gets.
+    let agent = dir.join("boxagent");
+    std::fs::write(
+        &agent,
+        "#!/bin/sh\nstty -echo\nwhile IFS= read -r line; do printf '%s\\n' \"$line\"; done\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(dir.join("cfg/aiparty")).unwrap();
+    std::fs::write(
+        dir.join("cfg/aiparty/config.toml"),
+        format!(
+            "[[profile]]\nname = \"shell\"\ncommand = \"\"\n\n[[profile]]\nname = \"boxed\"\ncommand = \"{}\"\nsandboxed = true\n",
+            agent.display()
+        ),
+    )
+    .unwrap();
+    let h = Harness::start(&dir, &[]);
+    h.wait_for(" default ", 5);
+
+    // Alt+A switches the running shell tab to the sandboxed agent.
+    h.send(b"\x1ba");
+    h.wait_for("Change agent", 3);
+    h.text("boxed");
+    h.send(ENTER);
+    h.wait_for("Restart 'shell' as boxed?", 3);
+    h.text("y");
+    h.wait_gone("Change agent", 3);
+    h.wait_for("│ boxed ", 5);
+    // It is briefed with the block syntax (whose examples must not run).
+    h.wait_for("Results arrive as messages", 10);
+
+    // A second (shell) tab.
+    h.send(b"\x1bt");
+    h.wait_for("New tab", 3);
+    h.text("shell");
+    h.send(ENTER);
+    h.wait_gone("New tab", 3);
+    h.send(ALT_LEFT);
+
+    // The agent prints a send block: tab 2 runs it, exactly once.
+    h.text("[[aiparty send 2]]\recho sandbox-$((5*5))\r[[/aiparty]]\r");
+    h.send(ALT_RIGHT);
+    h.wait_for("sandbox-25", 10);
+    std::thread::sleep(Duration::from_millis(2500));
+    let n = h.screen().lines().filter(|l| l.contains("sandbox-25")).count();
+    assert_eq!(n, 1, "{}", h.screen());
+
+    // A query block gets its result typed back into the agent.
+    h.send(ALT_LEFT);
+    h.text("[[aiparty tabs]]\r");
+    h.wait_for("[aiparty] Result of \"tabs\"", 10);
+    h.wait_for("workspace \"default\"", 3);
+
+    h.quit();
+    let state = std::fs::read_to_string(dir.join("data/aiparty/state.json")).unwrap();
+    assert!(state.contains("\"profile\": \"boxed\""), "{state}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn custom_agent_is_briefed_without_setup() {
+    let dir = temp_dir("custom");
+    // An unknown agent command, not marked sandboxed (like a container wrapper).
+    let agent = dir.join("myagent");
+    std::fs::write(
+        &agent,
+        "#!/bin/sh\nstty -echo\nwhile IFS= read -r line; do printf '%s\\n' \"$line\"; done\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(dir.join("cfg/aiparty")).unwrap();
+    std::fs::write(
+        dir.join("cfg/aiparty/config.toml"),
+        format!(
+            "[[profile]]\nname = \"shell\"\ncommand = \"\"\n\n[[profile]]\nname = \"custom\"\ncommand = \"{}\"\n",
+            agent.display()
+        ),
+    )
+    .unwrap();
+    let h = Harness::start(&dir, &[]);
+    h.wait_for(" default ", 5);
+    let open = |profile: &str| {
+        h.send(b"\x1bt");
+        h.wait_for("New tab", 3);
+        h.text(profile);
+        h.send(ENTER);
+        h.wait_gone("New tab", 3);
+    };
+    open("custom"); // tab 2
+    // Briefed automatically, including the fallback block syntax.
+    h.wait_for("[[aiparty send <tab>]]", 10);
+    h.wait_for("command isn't available", 3);
+    open("shell"); // tab 3
+    h.send(ALT_LEFT);
+
+    // Blocks work without the sandboxed flag.
+    h.text("[[aiparty send 3]]\recho plain-$((6*6))\r[[/aiparty]]\r");
+    h.send(ALT_RIGHT);
+    h.wait_for("plain-36", 10);
+
+    // "Brief this agent" from the palette sends the briefing again.
+    h.send(ALT_LEFT);
+    h.send(b"\x1bp");
+    h.wait_for("Command palette", 3);
+    h.text("Brief this agent");
+    h.send(ENTER);
+    h.wait_for("Briefing queued", 3);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let screen = h.screen();
+        let last = screen
+            .lines()
+            .map(|l| l.trim_matches(|c: char| c == '│' || c.is_whitespace()))
+            .filter(|l| !l.is_empty() && !l.starts_with('╰'))
+            .rev()
+            .nth(1) // skip the status bar
+            .unwrap_or("")
+            .to_string();
+        if last.contains("Acknowledge it in one short sentence") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "briefing not re-sent:\n{screen}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn settings_themes_and_palette() {
     let dir = temp_dir("settings");
     let h = Harness::start(&dir, &[]);
@@ -242,6 +547,15 @@ fn settings_themes_and_palette() {
     h.wait_for("Desktop notifications", 3);
     h.text(" ");
     assert!(h.config().contains("desktop = false"), "{}", h.config());
+
+    // Messaging -> require approval on.
+    h.send(b"\t");
+    h.send(DOWN);
+    h.send(ENTER);
+    h.wait_for("Require my approval for messages", 3);
+    h.send(DOWN);
+    h.text(" ");
+    assert!(h.config().contains("require_approval = true"), "{}", h.config());
 
     // Appearance -> next theme.
     h.send(b"\t");
@@ -439,5 +753,24 @@ fn dump_screens() {
     h.send(b"\x1bw");
     println!("=== CONFIRM\n{}", h.screen());
     h.send(ESC);
+    h.send(b"\x1bs");
+    h.send(DOWN);
+    h.send(DOWN);
+    h.send(ENTER);
+    println!("=== MESSAGING SETTINGS\n{}", h.screen());
+    h.send(ESC);
+    h.text("aiparty note set plan 'split API and UI work'; aiparty send 1 'echo from-two'\r");
+    std::thread::sleep(Duration::from_millis(3000));
+    h.send(b"\x1bx");
+    h.text("please review the diff");
+    println!("=== COMPOSE\n{}", h.screen());
+    h.send(ESC);
+    h.send(b"\x1bb");
+    println!("=== BOARD\n{}", h.screen());
+    h.send(b"\t");
+    println!("=== BOARD NOTES\n{}", h.screen());
+    h.send(ESC);
+    h.text("aiparty tabs\r");
+    println!("=== CLI TABS\n{}", h.screen());
     h.quit();
 }

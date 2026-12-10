@@ -12,7 +12,7 @@ use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
 use super::dir_picker::DirPickerState;
 use super::input::{TextInput, complete_dir, expand_tilde, tildify};
 use crate::app::{App, Mode, ModeResult};
-use crate::config::AgentProfile;
+use crate::config::{AgentProfile, BriefingMode};
 use crate::event::TabId;
 use crate::fuzzy;
 
@@ -212,28 +212,7 @@ pub fn render_new_tab(f: &mut Frame, app: &App, s: &NewTabState) {
         "type to filter…",
     );
     let matches = profile_matches(app, &s.filter.value);
-    let items: Vec<ListItem> = matches
-        .iter()
-        .map(|(pi, hl)| {
-            let p = &app.cfg.profiles[*pi];
-            let mut spans = vec![Span::styled(format!("  {} ", p.icon), Style::new().fg(t.accent))];
-            for (i, c) in p.name.chars().enumerate() {
-                let st = if hl.contains(&i) {
-                    Style::new().fg(t.accent).bold()
-                } else {
-                    Style::new().fg(t.fg)
-                };
-                spans.push(Span::styled(c.to_string(), st));
-            }
-            let cmd = if p.command.is_empty() {
-                app.cfg.shell()
-            } else {
-                format!("{} {}", p.command, p.args.join(" "))
-            };
-            spans.push(Span::styled(format!("   {}", cmd.trim()), Style::new().fg(t.muted)));
-            ListItem::new(Line::from(spans))
-        })
-        .collect();
+    let items = profile_items(app, &matches, None);
     let mut state = ListState::default().with_selected(Some(s.selected.min(matches.len().saturating_sub(1))));
     f.render_stateful_widget(
         List::new(items)
@@ -268,6 +247,137 @@ pub fn render_new_tab(f: &mut Frame, app: &App, s: &NewTabState) {
     );
 }
 
+/// Rows of a filtered profile list (icon, highlighted name, command).
+fn profile_items<'a>(app: &App, matches: &[(usize, Vec<usize>)], current: Option<&str>) -> Vec<ListItem<'a>> {
+    let t = &app.theme;
+    matches
+        .iter()
+        .map(|(pi, hl)| {
+            let p = &app.cfg.profiles[*pi];
+            let mut spans = vec![Span::styled(format!("  {} ", p.icon), Style::new().fg(t.accent))];
+            for (i, c) in p.name.chars().enumerate() {
+                let st = if hl.contains(&i) {
+                    Style::new().fg(t.accent).bold()
+                } else {
+                    Style::new().fg(t.fg)
+                };
+                spans.push(Span::styled(c.to_string(), st));
+            }
+            let cmd = if p.command.is_empty() {
+                app.cfg.shell()
+            } else {
+                format!("{} {}", p.command, p.args.join(" "))
+            };
+            spans.push(Span::styled(format!("   {}", cmd.trim()), Style::new().fg(t.muted)));
+            if current == Some(p.name.as_str()) {
+                spans.push(Span::styled("  (current)", Style::new().fg(t.info).italic()));
+            }
+            ListItem::new(Line::from(spans))
+        })
+        .collect()
+}
+
+// ------------------------------------------------------------- change agent
+
+pub struct ChangeAgentState {
+    pub tab: TabId,
+    pub current: String,
+    pub filter: TextInput,
+    pub selected: usize,
+}
+
+impl ChangeAgentState {
+    pub fn new(app: &App, tab: TabId, current: &str) -> ChangeAgentState {
+        let selected = app.cfg.profiles.iter().position(|p| p.name == current).unwrap_or(0);
+        ChangeAgentState {
+            tab,
+            current: current.to_string(),
+            filter: TextInput::default(),
+            selected,
+        }
+    }
+}
+
+pub fn handle_change_agent(app: &mut App, s: &mut ChangeAgentState, key: KeyEvent) -> ModeResult {
+    let matches = profile_matches(app, &s.filter.value);
+    match key.code {
+        KeyCode::Esc => return ModeResult::Close,
+        KeyCode::Up => s.selected = s.selected.saturating_sub(1),
+        KeyCode::Down => s.selected = (s.selected + 1).min(matches.len().saturating_sub(1)),
+        KeyCode::Enter => {
+            let Some((pi, _)) = matches.get(s.selected) else {
+                return ModeResult::Keep;
+            };
+            let pi = *pi;
+            if app.cfg.profiles[pi].name == s.current {
+                return ModeResult::Close;
+            }
+            let Some((wi, ti)) = app.locate(s.tab) else {
+                return ModeResult::Close;
+            };
+            let tab = &app.workspaces[wi].tabs[ti];
+            if tab.is_running() && app.cfg.general.confirm_close_running {
+                let msg = format!(
+                    "Restart '{}' as {}? The running process will be killed.",
+                    tab.title, app.cfg.profiles[pi].name
+                );
+                return ModeResult::Push(Mode::Confirm(ConfirmState::new(
+                    "Change agent",
+                    msg,
+                    ConfirmAction::ChangeAgent(s.tab, pi),
+                )));
+            }
+            app.change_agent(s.tab, pi);
+            return ModeResult::Close;
+        }
+        _ => {
+            if s.filter.handle(&key) {
+                s.selected = 0;
+            }
+        }
+    }
+    ModeResult::Keep
+}
+
+pub fn render_change_agent(f: &mut Frame, app: &App, s: &ChangeAgentState) {
+    let t = &app.theme;
+    let n = app.cfg.profiles.len() as u16;
+    let area = super::centered(f.area(), 64, (n + 8).min(24));
+    let inner = super::dialog_frame(f, app, area, "Change agent", true);
+    let [filter_area, list_area, note_area, footer] = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Min(2),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    field(f, app, filter_area, "Agent profile", &s.filter, true, "type to filter…");
+    let matches = profile_matches(app, &s.filter.value);
+    let items = profile_items(app, &matches, Some(&s.current));
+    let mut state = ListState::default().with_selected(Some(s.selected.min(matches.len().saturating_sub(1))));
+    f.render_stateful_widget(
+        List::new(items)
+            .highlight_style(Style::new().bg(t.selection_bg))
+            .highlight_symbol("▌"),
+        list_area,
+        &mut state,
+    );
+    f.render_widget(
+        Paragraph::new(Span::styled(
+            "The tab restarts with the chosen agent in its current folder.",
+            Style::new().fg(t.muted).italic(),
+        )),
+        note_area,
+    );
+    f.render_widget(
+        Paragraph::new(super::hints_line(
+            t,
+            &[("↑↓", "move"), ("Enter", "change"), ("Esc", "cancel")],
+        )),
+        footer,
+    );
+}
+
 // ------------------------------------------------- new / edit workspace form
 
 pub struct WorkspaceFormState {
@@ -279,12 +389,24 @@ pub struct WorkspaceFormState {
     pub list_sel: usize,
     /// When editing: move tabs that used the old root to the new root.
     pub move_tabs: bool,
-    /// 0 name, 1 dir, 2 browse button, 3 checklist (new) / move-tabs toggle (edit)
+    /// Require approval for agent messages here (None = global setting).
+    pub approval: Option<bool>,
+    /// 0 name, 1 dir, 2 browse button, 3 approval, 4 checklist (new) / move-tabs toggle (edit)
     pub focus: usize,
     pub error: Option<String>,
 }
 
-const FORM_STOPS: usize = 4;
+const FORM_STOPS: usize = 5;
+const APPROVAL_STOP: usize = 3;
+const LAST_STOP: usize = 4;
+
+fn cycle_approval(v: Option<bool>) -> Option<bool> {
+    match v {
+        None => Some(true),
+        Some(true) => Some(false),
+        Some(false) => None,
+    }
+}
 
 impl WorkspaceFormState {
     pub fn new(app: &App) -> WorkspaceFormState {
@@ -301,6 +423,7 @@ impl WorkspaceFormState {
                 .collect(),
             list_sel: 0,
             move_tabs: true,
+            approval: None,
             focus: 0,
             error: None,
         }
@@ -315,6 +438,7 @@ impl WorkspaceFormState {
             profiles: vec![],
             list_sel: 0,
             move_tabs: true,
+            approval: w.approval,
             focus: 0,
             error: None,
         }
@@ -353,17 +477,22 @@ pub fn handle_workspace_form(app: &mut App, s: &mut WorkspaceFormState, key: Key
         }
         KeyCode::BackTab => s.focus = (s.focus + FORM_STOPS - 1) % FORM_STOPS,
         KeyCode::Enter | KeyCode::Char(' ') if s.focus == 2 => return open_picker(&s.dir.value),
+        KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right if s.focus == APPROVAL_STOP => {
+            s.approval = cycle_approval(s.approval)
+        }
         // Last stop: tab checklist (new) or move-tabs toggle (edit).
-        KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right if s.focus == 3 && editing => s.move_tabs = !s.move_tabs,
-        KeyCode::Up if s.focus == 3 && !editing && s.list_sel > 0 => s.list_sel -= 1,
-        KeyCode::Down if s.focus == 3 && !editing => {
+        KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right if s.focus == LAST_STOP && editing => {
+            s.move_tabs = !s.move_tabs
+        }
+        KeyCode::Up if s.focus == LAST_STOP && !editing && s.list_sel > 0 => s.list_sel -= 1,
+        KeyCode::Down if s.focus == LAST_STOP && !editing => {
             s.list_sel = (s.list_sel + 1).min(s.profiles.len().saturating_sub(1))
         }
-        KeyCode::Char('k') if s.focus == 3 && !editing => s.list_sel = s.list_sel.saturating_sub(1),
-        KeyCode::Char('j') if s.focus == 3 && !editing => {
+        KeyCode::Char('k') if s.focus == LAST_STOP && !editing => s.list_sel = s.list_sel.saturating_sub(1),
+        KeyCode::Char('j') if s.focus == LAST_STOP && !editing => {
             s.list_sel = (s.list_sel + 1).min(s.profiles.len().saturating_sub(1))
         }
-        KeyCode::Char(' ') if s.focus == 3 => {
+        KeyCode::Char(' ') if s.focus == LAST_STOP => {
             if let Some(p) = s.profiles.get_mut(s.list_sel) {
                 p.1 = !p.1;
             }
@@ -409,12 +538,13 @@ fn submit_workspace_form(app: &mut App, s: &mut WorkspaceFormState) -> ModeResul
     };
     match s.editing {
         Some(i) => {
-            app.update_workspace(i, &name, dir, s.move_tabs);
+            app.update_workspace(i, &name, dir, s.move_tabs, s.approval);
             ModeResult::Close
         }
         None => {
             let profiles: Vec<String> = s.profiles.iter().filter(|p| p.1).map(|p| p.0.clone()).collect();
             let idx = app.create_workspace(&name, dir, &profiles);
+            app.workspaces[idx].approval = s.approval;
             app.switch_workspace(idx);
             ModeResult::CloseAll
         }
@@ -425,9 +555,9 @@ pub fn render_workspace_form(f: &mut Frame, app: &App, s: &WorkspaceFormState) {
     let t = &app.theme;
     let editing = s.editing.is_some();
     let (title, height) = if editing {
-        ("Edit workspace", 13)
+        ("Edit workspace", 14)
     } else {
-        ("New workspace", s.profiles.len() as u16 + 15)
+        ("New workspace", s.profiles.len() as u16 + 16)
     };
     let area = super::centered(f.area(), 68, height);
     let inner = super::dialog_frame(f, app, area, title, true);
@@ -436,6 +566,7 @@ pub fn render_workspace_form(f: &mut Frame, app: &App, s: &WorkspaceFormState) {
         _,
         dir_area,
         browse_area,
+        approval_area,
         _,
         last_label,
         last_area,
@@ -445,6 +576,7 @@ pub fn render_workspace_form(f: &mut Frame, app: &App, s: &WorkspaceFormState) {
         Constraint::Length(2),
         Constraint::Length(1),
         Constraint::Length(2),
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -464,17 +596,45 @@ pub fn render_workspace_form(f: &mut Frame, app: &App, s: &WorkspaceFormState) {
         "",
     );
     browse_button(f, app, browse_area, s.focus == 2);
+    let global = if app.cfg.messaging.require_approval {
+        "on"
+    } else {
+        "off"
+    };
+    let value = match s.approval {
+        None => format!("as in Settings ({global})"),
+        Some(true) => "always".into(),
+        Some(false) => "never".into(),
+    };
+    let focused = s.focus == APPROVAL_STOP;
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(if focused { "▌ " } else { "  " }, Style::new().fg(t.accent)),
+            label(app, "Approve agent messages: ", focused),
+            Span::styled("‹ ", Style::new().fg(if focused { t.accent } else { t.muted })),
+            Span::styled(value, Style::new().fg(t.fg).bold()),
+            Span::styled(" ›", Style::new().fg(if focused { t.accent } else { t.muted })),
+        ])),
+        approval_area,
+    );
 
     if editing {
         let check = if s.move_tabs { "[✓]" } else { "[ ]" };
         f.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(if s.focus == 3 { "▌ " } else { "  " }, Style::new().fg(t.accent)),
+                Span::styled(
+                    if s.focus == LAST_STOP { "▌ " } else { "  " },
+                    Style::new().fg(t.accent),
+                ),
                 Span::styled(
                     format!("{check} "),
                     Style::new().fg(if s.move_tabs { t.success } else { t.muted }).bold(),
                 ),
-                label(app, "Move tabs that use the old root to the new root", s.focus == 3),
+                label(
+                    app,
+                    "Move tabs that use the old root to the new root",
+                    s.focus == LAST_STOP,
+                ),
             ])),
             last_label,
         );
@@ -486,7 +646,10 @@ pub fn render_workspace_form(f: &mut Frame, app: &App, s: &WorkspaceFormState) {
             Rect::new(last_area.x, last_area.y, last_area.width, 1),
         );
     } else {
-        f.render_widget(Paragraph::new(label(app, "Start with tabs", s.focus == 3)), last_label);
+        f.render_widget(
+            Paragraph::new(label(app, "Start with tabs", s.focus == LAST_STOP)),
+            last_label,
+        );
         let items: Vec<ListItem> = s
             .profiles
             .iter()
@@ -503,7 +666,7 @@ pub fn render_workspace_form(f: &mut Frame, app: &App, s: &WorkspaceFormState) {
                 ]))
             })
             .collect();
-        let mut state = ListState::default().with_selected((s.focus == 3).then_some(s.list_sel));
+        let mut state = ListState::default().with_selected((s.focus == LAST_STOP).then_some(s.list_sel));
         f.render_stateful_widget(
             List::new(items)
                 .highlight_style(Style::new().bg(t.selection_bg))
@@ -577,6 +740,8 @@ pub enum ConfirmAction {
     CloseTab(TabId),
     DeleteWorkspace(usize),
     Quit,
+    /// Restart a tab with the profile at this index.
+    ChangeAgent(TabId, usize),
 }
 
 pub struct ConfirmState {
@@ -654,20 +819,47 @@ pub fn render_confirm(f: &mut Frame, app: &App, s: &ConfirmState) {
 pub struct ProfileEditorState {
     /// None = adding a new profile.
     pub index: Option<usize>,
-    pub fields: [TextInput; 5],
+    pub fields: [TextInput; 6],
     pub notify: bool,
-    /// 0..5 = text fields, 5 = notify toggle
+    /// None = automatic (based on the command).
+    pub briefing: Option<BriefingMode>,
+    pub message_header: Option<bool>,
+    pub sandboxed: bool,
+    /// 0..6 = text fields, 6 notify, 7 briefing mode, 8 message header
     pub focus: usize,
     pub error: Option<String>,
 }
 
-const PROFILE_FIELDS: [(&str, &str); 5] = [
+const PROFILE_FIELDS: [(&str, &str); 6] = [
     ("Name", "e.g. claude"),
     ("Command", "empty = default shell"),
     ("Arguments", "space separated"),
     ("Icon", "one character"),
     ("Needs-input pattern (regex)", "e.g. Do you want to|\\(y/n\\)"),
+    (
+        "Briefing args ({briefing} = the text)",
+        "empty = default for this agent",
+    ),
 ];
+const NOTIFY_STOP: usize = 6;
+const BRIEFING_STOP: usize = 7;
+const HEADER_STOP: usize = 8;
+const SANDBOX_STOP: usize = 9;
+
+fn cycle_briefing(v: Option<BriefingMode>, back: bool) -> Option<BriefingMode> {
+    let order = [
+        None,
+        Some(BriefingMode::Args),
+        Some(BriefingMode::FirstMessage),
+        Some(BriefingMode::None),
+    ];
+    let i = order.iter().position(|o| *o == v).unwrap_or(0);
+    order[if back {
+        (i + order.len() - 1) % order.len()
+    } else {
+        (i + 1) % order.len()
+    }]
+}
 
 impl ProfileEditorState {
     pub fn new(index: Option<usize>, p: &AgentProfile) -> ProfileEditorState {
@@ -679,8 +871,12 @@ impl ProfileEditorState {
                 TextInput::new(p.args.join(" ")),
                 TextInput::new(&p.icon),
                 TextInput::new(p.idle_patterns.join("|")),
+                TextInput::new(p.briefing_args.join(" ")),
             ],
             notify: p.notify,
+            briefing: p.briefing,
+            message_header: p.message_header,
+            sandboxed: p.sandboxed,
             focus: 0,
             error: None,
         }
@@ -692,12 +888,24 @@ impl ProfileEditorState {
 }
 
 pub fn handle_profile_editor(app: &mut App, s: &mut ProfileEditorState, key: KeyEvent) -> ModeResult {
-    let n = PROFILE_FIELDS.len() + 1;
+    let n = SANDBOX_STOP + 1;
+    let toggle_keys = matches!(key.code, KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right);
     match key.code {
         KeyCode::Esc => return ModeResult::Close,
         KeyCode::Tab | KeyCode::Down => s.focus = (s.focus + 1) % n,
         KeyCode::BackTab | KeyCode::Up => s.focus = (s.focus + n - 1) % n,
-        KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right if s.focus == 5 => s.notify = !s.notify,
+        _ if toggle_keys && s.focus == NOTIFY_STOP => s.notify = !s.notify,
+        _ if toggle_keys && s.focus == SANDBOX_STOP => s.sandboxed = !s.sandboxed,
+        _ if toggle_keys && s.focus == BRIEFING_STOP => {
+            s.briefing = cycle_briefing(s.briefing, key.code == KeyCode::Left)
+        }
+        _ if toggle_keys && s.focus == HEADER_STOP => {
+            s.message_header = match s.message_header {
+                None => Some(true),
+                Some(true) => Some(false),
+                Some(false) => None,
+            }
+        }
         KeyCode::Enter => {
             let name = s.fields[0].value.trim().to_string();
             if name.is_empty() {
@@ -741,6 +949,10 @@ pub fn handle_profile_editor(app: &mut App, s: &mut ProfileEditorState, key: Key
                 idle_patterns: if pattern.is_empty() { vec![] } else { vec![pattern] },
                 notify: s.notify,
                 env: base.env,
+                briefing: s.briefing,
+                briefing_args: s.fields[5].value.split_whitespace().map(String::from).collect(),
+                message_header: s.message_header,
+                sandboxed: s.sandboxed,
             };
             match s.index {
                 Some(i) => {
@@ -775,6 +987,18 @@ pub fn handle_profile_editor(app: &mut App, s: &mut ProfileEditorState, key: Key
     ModeResult::Keep
 }
 
+fn choice_line<'a>(app: &App, focused: bool, name: &'a str, value: String) -> Line<'a> {
+    let t = &app.theme;
+    let arrow = Style::new().fg(if focused { t.accent } else { t.muted });
+    Line::from(vec![
+        Span::styled(if focused { "▌ " } else { "  " }, Style::new().fg(t.accent)),
+        label(app, name, focused),
+        Span::styled("‹ ", arrow),
+        Span::styled(value, Style::new().fg(t.fg).bold()),
+        Span::styled(" ›", arrow),
+    ])
+}
+
 pub fn render_profile_editor(f: &mut Frame, app: &App, s: &ProfileEditorState) {
     let t = &app.theme;
     let title = if s.index.is_some() {
@@ -782,11 +1006,14 @@ pub fn render_profile_editor(f: &mut Frame, app: &App, s: &ProfileEditorState) {
     } else {
         "New profile"
     };
-    let area = super::centered(f.area(), 64, 21);
+    let area = super::centered(f.area(), 66, 28);
     let inner = super::dialog_frame(f, app, area, title, true);
     let mut constraints: Vec<Constraint> = PROFILE_FIELDS.iter().map(|_| Constraint::Length(3)).collect();
     constraints.extend([
-        Constraint::Length(2),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(0),
         Constraint::Length(1),
@@ -798,26 +1025,327 @@ pub fn render_profile_editor(f: &mut Frame, app: &App, s: &ProfileEditorState) {
     let check = if s.notify { "[✓]" } else { "[ ]" };
     f.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(if s.focus == 5 { "▌ " } else { "  " }, Style::new().fg(t.accent)),
+            Span::styled(
+                if s.focus == NOTIFY_STOP { "▌ " } else { "  " },
+                Style::new().fg(t.accent),
+            ),
             Span::styled(
                 format!("{check} "),
                 Style::new().fg(if s.notify { t.success } else { t.muted }).bold(),
             ),
-            label(app, "Send notifications for this profile", s.focus == 5),
+            label(app, "Send notifications for this profile", s.focus == NOTIFY_STOP),
         ])),
-        rows[5],
+        rows[6],
     );
-    error_line(f, app, rows[6], &s.error);
+    // Show what "automatic" resolves to for the command being edited.
+    let preview = AgentProfile {
+        command: s.fields[1].value.clone(),
+        sandboxed: s.sandboxed,
+        ..Default::default()
+    };
+    let briefing = match s.briefing {
+        None => format!("auto ({})", preview.briefing_mode().name()),
+        Some(m) => m.name().to_string(),
+    };
+    f.render_widget(
+        Paragraph::new(choice_line(
+            app,
+            s.focus == BRIEFING_STOP,
+            "Brief agent about other tabs: ",
+            briefing,
+        )),
+        rows[7],
+    );
+    let header = match s.message_header {
+        None => format!("auto ({})", if preview.message_header() { "on" } else { "off" }),
+        Some(true) => "on".into(),
+        Some(false) => "off".into(),
+    };
+    f.render_widget(
+        Paragraph::new(choice_line(
+            app,
+            s.focus == HEADER_STOP,
+            "\"[aiparty] Message from…\" header: ",
+            header,
+        )),
+        rows[8],
+    );
+    let check = if s.sandboxed { "[✓]" } else { "[ ]" };
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                if s.focus == SANDBOX_STOP { "▌ " } else { "  " },
+                Style::new().fg(t.accent),
+            ),
+            Span::styled(
+                format!("{check} "),
+                Style::new().fg(if s.sandboxed { t.success } else { t.muted }).bold(),
+            ),
+            label(
+                app,
+                "Sandboxed: can't run `aiparty` (talks via [[aiparty]] blocks)",
+                s.focus == SANDBOX_STOP,
+            ),
+        ])),
+        rows[9],
+    );
+    error_line(f, app, rows[10], &s.error);
     f.render_widget(
         Paragraph::new(super::hints_line(
             t,
             &[
                 ("Tab/↑↓", "field"),
-                ("Space", "toggle"),
+                ("Space/←→", "change"),
                 ("Enter", "save"),
                 ("Esc", "cancel"),
             ],
         )),
-        rows[8],
+        rows[12],
+    );
+}
+
+// ---------------------------------------------------------------- compose
+
+const INCLUDE_STEPS: [usize; 6] = [0, 10, 20, 50, 100, 200];
+
+pub struct ComposeState {
+    pub ws: usize,
+    /// The tab the dialog was opened from (its screen can be included).
+    pub source: Option<TabId>,
+    /// (tab id, label, selected)
+    pub targets: Vec<(TabId, String, bool)>,
+    pub list_sel: usize,
+    pub input: TextInput,
+    /// Index into INCLUDE_STEPS.
+    pub include: usize,
+    pub immediate: bool,
+    /// 0 recipients, 1 message, 2 include lines, 3 delivery
+    pub focus: usize,
+    pub error: Option<String>,
+}
+
+impl ComposeState {
+    pub fn new(app: &App) -> ComposeState {
+        let ws = app.active_ws;
+        let w = &app.workspaces[ws];
+        let source = w.active().map(|t| t.id);
+        let targets: Vec<(TabId, String, bool)> = w
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| Some(t.id) != source)
+            .map(|(i, t)| (t.id, format!("{} {}  ({})", i + 1, t.title, t.profile), false))
+            .collect();
+        let mut st = ComposeState {
+            ws,
+            source,
+            targets,
+            list_sel: 0,
+            input: TextInput::default(),
+            include: 0,
+            immediate: false,
+            focus: 0,
+            error: None,
+        };
+        // With a single other tab, preselect it and go straight to the message.
+        if st.targets.len() == 1 {
+            st.targets[0].2 = true;
+            st.focus = 1;
+        }
+        st
+    }
+
+    fn source_title(&self, app: &App) -> Option<String> {
+        let id = self.source?;
+        app.workspaces
+            .get(self.ws)?
+            .tabs
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.title.clone())
+    }
+}
+
+pub fn handle_compose(app: &mut App, s: &mut ComposeState, key: KeyEvent) -> ModeResult {
+    const STOPS: usize = 4;
+    let toggle_keys = matches!(key.code, KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right);
+    match key.code {
+        KeyCode::Esc => return ModeResult::Close,
+        KeyCode::Tab => s.focus = (s.focus + 1) % STOPS,
+        KeyCode::BackTab => s.focus = (s.focus + STOPS - 1) % STOPS,
+        KeyCode::Up if s.focus == 0 && s.list_sel > 0 => s.list_sel -= 1,
+        KeyCode::Down if s.focus == 0 && s.list_sel + 1 < s.targets.len() => s.list_sel += 1,
+        KeyCode::Char(' ') if s.focus == 0 => {
+            if let Some(t) = s.targets.get_mut(s.list_sel) {
+                t.2 = !t.2;
+                s.error = None;
+            }
+        }
+        KeyCode::Char('a') if s.focus == 0 => {
+            let all = s.targets.iter().all(|t| t.2);
+            s.targets.iter_mut().for_each(|t| t.2 = !all);
+        }
+        KeyCode::Left if s.focus == 2 => s.include = s.include.saturating_sub(1),
+        KeyCode::Right | KeyCode::Char(' ') if s.focus == 2 => s.include = (s.include + 1).min(INCLUDE_STEPS.len() - 1),
+        _ if toggle_keys && s.focus == 3 => s.immediate = !s.immediate,
+        KeyCode::Up => s.focus = s.focus.saturating_sub(1),
+        KeyCode::Down => s.focus = (s.focus + 1).min(STOPS - 1),
+        KeyCode::Enter => {
+            let to: Vec<TabId> = s.targets.iter().filter(|t| t.2).map(|t| t.0).collect();
+            if to.is_empty() {
+                s.error = Some("choose at least one tab (Space)".into());
+                s.focus = 0;
+                return ModeResult::Keep;
+            }
+            let mut body = s.input.value.replace(" ⏎ ", "\n").trim().to_string();
+            let lines = INCLUDE_STEPS[s.include];
+            if lines > 0 {
+                let src = s.source.and_then(|id| app.locate(id)).and_then(|(wi, ti)| {
+                    let t = &app.workspaces[wi].tabs[ti];
+                    t.session.as_ref().map(|ss| (t.title.clone(), ss.tail_text(lines)))
+                });
+                if let Some((title, text)) = src {
+                    if !body.is_empty() {
+                        body.push_str("\n\n");
+                    }
+                    body.push_str(&format!("--- last {lines} lines of tab \"{title}\" ---\n{text}"));
+                }
+            }
+            if body.trim().is_empty() {
+                s.error = Some("the message is empty".into());
+                s.focus = 1;
+                return ModeResult::Keep;
+            }
+            let n = to.len();
+            for id in to {
+                app.enqueue_message(s.ws, None, id, body.clone(), true, s.immediate);
+            }
+            let when = if s.immediate { "now" } else { "when idle" };
+            app.notifier.toast(
+                "Message queued",
+                &format!("to {n} tab{} · delivered {when}", if n == 1 { "" } else { "s" }),
+                crate::notify::Level::Info,
+            );
+            return ModeResult::Close;
+        }
+        _ => {
+            if s.focus == 1 && s.input.handle(&key) {
+                s.error = None;
+            }
+        }
+    }
+    ModeResult::Keep
+}
+
+pub fn render_compose(f: &mut Frame, app: &App, s: &ComposeState) {
+    let t = &app.theme;
+    let list_h = (s.targets.len().max(1) as u16).min(8);
+    let area = super::centered(f.area(), 72, list_h + 14);
+    let inner = super::dialog_frame(f, app, area, "Send to tabs", true);
+    let [
+        to_label,
+        list_area,
+        _,
+        msg_area,
+        include_area,
+        deliver_area,
+        _,
+        err_area,
+        footer,
+    ] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(list_h),
+        Constraint::Length(1),
+        Constraint::Length(2),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    f.render_widget(
+        Paragraph::new(label(app, "To  (Space select, a all)", s.focus == 0)),
+        to_label,
+    );
+    if s.targets.is_empty() {
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                "  There are no other tabs in this workspace.",
+                Style::new().fg(t.muted).italic(),
+            )),
+            list_area,
+        );
+    } else {
+        let items: Vec<ListItem> = s
+            .targets
+            .iter()
+            .map(|(id, name, on)| {
+                let check = if *on {
+                    Span::styled("  [✓] ", Style::new().fg(t.success).bold())
+                } else {
+                    Span::styled("  [ ] ", Style::new().fg(t.muted))
+                };
+                let status = app
+                    .locate(*id)
+                    .map(|(wi, ti)| crate::messaging::status_name(app.workspaces[wi].tabs[ti].status))
+                    .unwrap_or_default();
+                ListItem::new(Line::from(vec![
+                    check,
+                    Span::styled(name.clone(), Style::new().fg(t.fg)),
+                    Span::styled(format!("  {status}"), Style::new().fg(t.muted)),
+                ]))
+            })
+            .collect();
+        let mut state = ListState::default().with_selected((s.focus == 0).then_some(s.list_sel));
+        f.render_stateful_widget(
+            List::new(items)
+                .highlight_style(Style::new().bg(t.selection_bg))
+                .highlight_symbol("▌"),
+            list_area,
+            &mut state,
+        );
+    }
+    field(
+        f,
+        app,
+        msg_area,
+        "Message",
+        &s.input,
+        s.focus == 1,
+        "type or paste a message",
+    );
+    let src = s.source_title(app).unwrap_or_else(|| "this tab".into());
+    let lines = INCLUDE_STEPS[s.include];
+    let include = if lines == 0 {
+        "off".to_string()
+    } else {
+        format!("last {lines} lines of \"{src}\"")
+    };
+    f.render_widget(
+        Paragraph::new(choice_line(app, s.focus == 2, "Include screen: ", include)),
+        include_area,
+    );
+    let deliver = if s.immediate {
+        "now (even if busy)"
+    } else {
+        "when the tab is idle"
+    };
+    f.render_widget(
+        Paragraph::new(choice_line(app, s.focus == 3, "Deliver: ", deliver.to_string())),
+        deliver_area,
+    );
+    error_line(f, app, err_area, &s.error);
+    f.render_widget(
+        Paragraph::new(super::hints_line(
+            t,
+            &[
+                ("Tab", "next"),
+                ("Space/←→", "change"),
+                ("Enter", "send"),
+                ("Esc", "cancel"),
+            ],
+        )),
+        footer,
     );
 }

@@ -23,6 +23,8 @@ pub struct TermCallbacks {
     pub title: String,
     pub replies: Vec<u8>,
     pub bell: bool,
+    /// Last directory reported by the shell with OSC 7.
+    pub cwd: Option<PathBuf>,
     fg_rgb: (u8, u8, u8),
     bg_rgb: (u8, u8, u8),
 }
@@ -63,6 +65,18 @@ impl vt100::Callbacks for TermCallbacks {
     }
 
     fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        // OSC 7 ; file://host/path -> the shell's current directory.
+        if params.first() == Some(&&b"7"[..]) && params.len() >= 2 {
+            let url = params[1..]
+                .iter()
+                .map(|p| String::from_utf8_lossy(p))
+                .collect::<Vec<_>>()
+                .join(";");
+            if let Some(p) = parse_osc7(&url) {
+                self.cwd = Some(p);
+            }
+            return;
+        }
         // OSC 10/11 ; ? -> report foreground / background colour.
         if params.len() >= 2 && params[1] == b"?" {
             let rgb = match params[0] {
@@ -106,6 +120,9 @@ pub struct PtySession {
     pending: Arc<AtomicBool>,
     epoch: Instant,
     pub exited: bool,
+    child_pid: Option<u32>,
+    /// Set by this session's wait thread when its own child has exited.
+    child_exited: Arc<AtomicBool>,
 }
 
 fn nz(v: u16) -> NonZeroU16 {
@@ -140,6 +157,7 @@ impl PtySession {
             .map_err(|e| eyre!("spawn {}: {e}", spec.program))?;
         drop(pair.slave);
         let killer = child.clone_killer();
+        let child_pid = child.process_id();
         let mut reader = pair.master.try_clone_reader().map_err(|e| eyre!("pty reader: {e}"))?;
         let writer = Arc::new(Mutex::new(
             pair.master.take_writer().map_err(|e| eyre!("pty writer: {e}"))?,
@@ -149,6 +167,7 @@ impl PtySession {
             title: String::new(),
             replies: vec![],
             bell: false,
+            cwd: None,
             fg_rgb: spec.fg_rgb,
             bg_rgb: spec.bg_rgb,
         };
@@ -185,7 +204,8 @@ impl PtySession {
                                     let _ = w.flush();
                                 }
                             }
-                            last.store(epoch.elapsed().as_millis() as u64, Ordering::Relaxed);
+                            // +1 so output in the very first millisecond isn't read as "none yet" (0).
+                            last.store(epoch.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
                             if !pending.swap(true, Ordering::AcqRel) && tx.send(AppEvent::PtyOutput(id)).is_err() {
                                 break;
                             }
@@ -195,11 +215,14 @@ impl PtySession {
             })?;
         }
 
+        let child_exited = Arc::new(AtomicBool::new(false));
+        let exited_flag = child_exited.clone();
         thread::Builder::new().name(format!("pty-wait-{id}")).spawn(move || {
             let code = match child.wait() {
                 Ok(status) => status.exit_code() as i32,
                 Err(_) => -1,
             };
+            exited_flag.store(true, Ordering::Release);
             let _ = tx.send(AppEvent::PtyExit(id, code));
         })?;
 
@@ -212,6 +235,8 @@ impl PtySession {
             pending,
             epoch,
             exited: false,
+            child_pid,
+            child_exited,
         })
     }
 
@@ -246,7 +271,7 @@ impl PtySession {
     pub fn last_output(&self) -> Option<Instant> {
         match self.last_output_ms.load(Ordering::Relaxed) {
             0 => None,
-            ms => Some(self.epoch + std::time::Duration::from_millis(ms)),
+            ms => Some(self.epoch + std::time::Duration::from_millis(ms - 1)),
         }
     }
 
@@ -279,6 +304,42 @@ impl PtySession {
             .unwrap_or(false)
     }
 
+    /// When the process was started.
+    pub fn started(&self) -> Instant {
+        self.epoch
+    }
+
+    /// Whether this session's own child process has exited. An exit event for
+    /// the tab may come from a previous session that was replaced (restart).
+    pub fn child_has_exited(&self) -> bool {
+        self.child_exited.load(Ordering::Acquire)
+    }
+
+    /// The directory the tab's process (usually the shell) is in now.
+    pub fn current_dir(&self) -> Option<PathBuf> {
+        #[cfg(target_os = "linux")]
+        if let Some(pid) = self.child_pid {
+            if let Ok(p) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
+                return Some(p);
+            }
+        }
+        let p = self.parser.lock().unwrap_or_else(|e| e.into_inner());
+        p.callbacks().cwd.clone()
+    }
+
+    /// The program running in the foreground of this terminal (its process
+    /// group id and name), e.g. `(1234, "claude")` after typing `claude` in a shell.
+    pub fn foreground_command(&self) -> Option<(i32, String)> {
+        let pid = self.master.process_group_leader()?;
+        let name = foreground_name(pid)?;
+        Some((pid, name))
+    }
+
+    /// The whole visible screen as text.
+    pub fn screen_text(&self) -> String {
+        self.parser.lock().map(|p| p.screen().contents()).unwrap_or_default()
+    }
+
     /// The last `n` non-blank lines of the visible screen.
     pub fn tail_text(&self, n: usize) -> String {
         let Ok(p) = self.parser.lock() else {
@@ -309,5 +370,120 @@ impl PtySession {
 impl Drop for PtySession {
     fn drop(&mut self) {
         self.kill();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn foreground_name(pid: i32) -> Option<String> {
+    let raw = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let args: Vec<String> = raw
+        .split(|b| *b == 0)
+        .filter(|a| !a.is_empty())
+        .map(|a| String::from_utf8_lossy(a).into_owned())
+        .collect();
+    program_name(&args).or_else(|| {
+        std::fs::read_to_string(format!("/proc/{pid}/comm"))
+            .ok()
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn foreground_name(_pid: i32) -> Option<String> {
+    None
+}
+
+const INTERPRETERS: &[&str] = &["node", "bun", "deno", "python", "python3", "sh", "bash", "dash", "zsh"];
+
+fn basename(s: &str) -> &str {
+    s.rsplit('/').next().unwrap_or(s)
+}
+
+/// The program a command line runs: argv[0], or for interpreters the script
+/// (`node /x/claude.js` -> `claude`, `python3 -m aider` -> `aider`).
+pub fn program_name(args: &[String]) -> Option<String> {
+    let first = basename(args.first()?);
+    if !INTERPRETERS.contains(&first) {
+        return Some(first.to_string());
+    }
+    match args[1..].iter().find(|a| !a.starts_with('-')) {
+        Some(script) => {
+            let b = basename(script);
+            let stem = b.split('.').next().unwrap_or(b);
+            Some(if stem == "cli" || stem == "index" || stem == "main" {
+                // e.g. node .../claude-code/cli.js -> look at the folder name
+                let dir = script.trim_end_matches(b).trim_end_matches('/');
+                basename(dir).trim_start_matches('@').to_string()
+            } else {
+                stem.to_string()
+            })
+        }
+        None => Some(first.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::program_name;
+
+    fn v(s: &str) -> Vec<String> {
+        s.split(' ').map(String::from).collect()
+    }
+
+    #[test]
+    fn program_names() {
+        assert_eq!(program_name(&v("/home/u/.local/bin/claude --foo")).unwrap(), "claude");
+        assert_eq!(program_name(&v("node /x/bin/codex.js")).unwrap(), "codex");
+        assert_eq!(program_name(&v("python3 -m aider")).unwrap(), "aider");
+        assert_eq!(program_name(&v("/bin/sh /tmp/fakeagent")).unwrap(), "fakeagent");
+        assert_eq!(program_name(&v("-zsh")).unwrap(), "-zsh");
+        assert_eq!(program_name(&v("zsh -l")).unwrap(), "zsh");
+        assert_eq!(
+            program_name(&v("node /lib/node_modules/claude-code/cli.js")).unwrap(),
+            "claude-code"
+        );
+        assert!(program_name(&[]).is_none());
+    }
+}
+
+/// Parse an OSC 7 `file://host/path` URL into a local directory.
+pub fn parse_osc7(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    let path = &rest[rest.find('/')?..];
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(b) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let p = PathBuf::from(String::from_utf8(out).ok()?);
+    p.is_absolute().then_some(p)
+}
+
+#[cfg(test)]
+mod osc7_tests {
+    use super::parse_osc7;
+    use std::path::PathBuf;
+
+    #[test]
+    fn parses_osc7() {
+        assert_eq!(
+            parse_osc7("file://host/home/u/my%20dir"),
+            Some(PathBuf::from("/home/u/my dir"))
+        );
+        assert_eq!(parse_osc7("file:///tmp"), Some(PathBuf::from("/tmp")));
+        assert_eq!(parse_osc7("file://h/a%2"), Some(PathBuf::from("/a%2")));
+        assert_eq!(parse_osc7("http://x/y"), None);
+        assert_eq!(parse_osc7("file://hostonly"), None);
     }
 }

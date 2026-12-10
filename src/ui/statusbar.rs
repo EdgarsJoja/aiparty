@@ -35,13 +35,24 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
     if app.notifier.dnd {
         left.push(Span::styled(" DND ", Style::new().bg(t.error).fg(t.bg).bold()));
     }
+    let approve = app.ws().awaiting_approval();
+    if approve > 0 {
+        left.push(Span::styled(
+            format!(" {approve} to approve "),
+            Style::new().bg(t.warning).fg(t.bg).bold(),
+        ));
+    }
     if let Some(tab) = tab {
         left.push(Span::styled(
             format!(" {} ", super::input::tildify(&tab.cwd)),
             Style::new().fg(t.fg),
         ));
         left.push(Span::styled("│", Style::new().fg(t.border)));
-        left.push(Span::styled(format!(" {} ", tab.profile), Style::new().fg(t.muted)));
+        let profile = match &tab.detected {
+            Some(d) => format!(" {} → {d} ", tab.profile),
+            None => format!(" {} ", tab.profile),
+        };
+        left.push(Span::styled(profile, Style::new().fg(t.muted)));
     }
 
     let hints: Vec<(String, &str)> = if app.passthrough {

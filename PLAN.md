@@ -235,6 +235,16 @@ Every input path goes through `Action`, so keymaps, the palette and the help scr
 9. **Polish**: the command palette, the help overlay, scrollback mode, status bar hints, passthrough mode.
 10. **Quality**: unit tests (keymap parsing, `key_to_bytes`, model operations, persistence round-trip, notifier rules such as cooldown, DND and the visible-tab rule, theme parsing); ratatui `TestBackend` snapshot tests with `insta` for the tab bar, manager, settings and dialogs; CI (fmt, clippy, test).
 
+## 8b. Cross-tab communication (done)
+
+Tabs of a workspace talk through the `aiparty` CLI (`tabs`, `send`, `read`, `note`, `wait`, `messages`, `whoami`),
+served by the running app over a private Unix socket and limited to the caller's workspace. Messages are queued
+and typed into the target once it is idle; an optional approval step (global, per-workspace override) holds
+agent-sent messages for review in the message board (Alt+B). Humans send with Alt+X, optionally including the
+end of the current tab's screen, to one tab or several (this covers "broadcast input"). Agents are briefed at
+start (`--append-system-prompt` for Claude Code, a first message for other agents). Possible follow-ups: an MCP
+server on the same socket, and message threads.
+
 ## 9. Future Ideas (post-v1, ordered by estimated value)
 
 Notifications, themes and the Settings screen are now part of v1 (above). These remain for later:
@@ -242,17 +252,16 @@ Notifications, themes and the Settings screen are now part of v1 (above). These 
 1. **Git worktree per tab**: "New isolated agent" creates `git worktree add` on a new branch so parallel agents don't overwrite each other. The tab shows the branch name, and closing the tab offers merge, keep or delete.
 2. **Daemon / detach mode**: a client-server split (a Unix socket, like tmux), so agents survive closing the TUI or an SSH drop. `aiparty attach`.
 3. **Split panes**: view 2–4 tabs side by side in a grid ("dashboard" mode) (split key still to be chosen).
-4. **Broadcast input**: send one prompt to several selected tabs, for example to compare Claude and Codex on the same task.
-5. **Prompt snippets / templates**: a palette of saved prompts with variables (`{{file}}`), inserted into the active agent.
-6. **Workspace templates**: "Full-stack": claude in `./api`, codex in `./web`, a shell running `npm run dev`. One key spins the whole set up.
-7. **Overview mode**: a grid of live thumbnails of every tab across workspaces, showing status at a glance.
-8. **Scrollback search & copy mode**: `/` search in the buffer, vim-style selection, copy via OSC 52.
-9. **Session transcripts**: optionally log each tab's output to a file, searchable later.
-10. **Git status in the tab bar**: changed-file count and branch per tab cwd.
-11. **Cost/usage panel**: read token or cost data where agents expose it (for example the Claude Code status line or its JSON output).
-12. **Hooks**: run a script when an agent goes idle, exits or needs input (Slack ping, sound).
-13. **Mouse support**: click tabs, scroll the wheel, drag to reorder.
-14. **Theme gallery / import**: import themes from popular terminal theme formats (base16, iTerm2 `.itermcolors`).
+4. **Prompt snippets / templates**: a palette of saved prompts with variables (`{{file}}`), inserted into the active agent.
+5. **Workspace templates**: "Full-stack": claude in `./api`, codex in `./web`, a shell running `npm run dev`. One key spins the whole set up.
+6. **Overview mode**: a grid of live thumbnails of every tab across workspaces, showing status at a glance.
+7. **Scrollback search & copy mode**: `/` search in the buffer, vim-style selection, copy via OSC 52.
+8. **Session transcripts**: optionally log each tab's output to a file, searchable later.
+9. **Git status in the tab bar**: changed-file count and branch per tab cwd.
+10. **Cost/usage panel**: read token or cost data where agents expose it (for example the Claude Code status line or its JSON output).
+11. **Hooks**: run a script when an agent goes idle, exits or needs input (Slack ping, sound).
+12. **Mouse support**: click tabs, scroll the wheel, drag to reorder.
+13. **Theme gallery / import**: import themes from popular terminal theme formats (base16, iTerm2 `.itermcolors`).
 
 ## 10. Risks
 

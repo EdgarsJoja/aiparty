@@ -1,3 +1,4 @@
+pub mod board;
 pub mod dialogs;
 pub mod dir_picker;
 pub mod help;
@@ -158,6 +159,9 @@ pub fn render(f: &mut Frame, app: &App) {
             Mode::Rename(s) => dialogs::render_rename(f, app, s),
             Mode::Confirm(s) => dialogs::render_confirm(f, app, s),
             Mode::ProfileEditor(s) => dialogs::render_profile_editor(f, app, s),
+            Mode::Board(s) => board::render(f, app, s),
+            Mode::Compose(s) => dialogs::render_compose(f, app, s),
+            Mode::ChangeAgent(s) => dialogs::render_change_agent(f, app, s),
         }
     }
     toast::render(f, app);

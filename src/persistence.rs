@@ -1,5 +1,6 @@
 //! Saved session: workspaces and their tabs (not the processes).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,10 @@ pub struct SavedWorkspace {
     #[serde(default)]
     pub created_at: u64,
     pub tabs: Vec<SavedTab>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub notes: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -45,6 +50,8 @@ pub fn snapshot(workspaces: &[Workspace], active: usize) -> SavedState {
                 root_dir: w.root_dir.clone(),
                 active_tab: w.active_tab,
                 created_at: w.created_at,
+                notes: w.notes.clone(),
+                approval: w.approval,
                 tabs: w
                     .tabs
                     .iter()
@@ -98,11 +105,19 @@ mod tests {
         w.tabs.push(t);
         w.tabs.push(Tab::new(2, "shell", PathBuf::from("/tmp")));
         w.active_tab = 1;
+        w.notes.insert("spec".into(), "use v2\napi".into());
+        w.approval = Some(true);
         let s = snapshot(&[w], 0);
         let json = serde_json::to_string(&s).unwrap();
         let back: SavedState = serde_json::from_str(&json).unwrap();
         assert_eq!(back, s);
         assert_eq!(back.workspaces[0].tabs[0].title, "reviewer");
         assert_eq!(back.workspaces[0].active_tab, 1);
+        assert_eq!(back.workspaces[0].notes["spec"], "use v2\napi");
+        assert_eq!(back.workspaces[0].approval, Some(true));
+        // older state files without notes/approval still load
+        let old = r#"{"active_workspace":0,"workspaces":[{"name":"a","root_dir":"/","active_tab":0,"tabs":[]}]}"#;
+        let o: SavedState = serde_json::from_str(old).unwrap();
+        assert!(o.workspaces[0].notes.is_empty() && o.workspaces[0].approval.is_none());
     }
 }

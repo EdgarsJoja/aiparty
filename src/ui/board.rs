@@ -1,0 +1,291 @@
+//! Message board: the workspace's cross-tab message log (with approval) and
+//! its shared notes.
+
+use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::layout::{Constraint, Layout};
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
+
+use crate::app::{App, Mode, ModeResult};
+use crate::messaging::{Message, MsgState};
+use crate::model::ago;
+use crate::ui::dialogs::ComposeState;
+
+#[derive(Default)]
+pub struct BoardState {
+    /// false = messages pane, true = notes pane
+    pub notes: bool,
+    /// Index into the messages, newest first.
+    pub msg_sel: usize,
+    pub note_sel: usize,
+}
+
+/// Messages of the active workspace, newest first.
+fn messages(app: &App) -> Vec<&Message> {
+    app.ws().messages.iter().rev().collect()
+}
+
+fn state_icon(m: &MsgState) -> &'static str {
+    match m {
+        MsgState::Queued => "⏳",
+        MsgState::AwaitingApproval => "⚠",
+        MsgState::Delivered => "✓",
+        MsgState::Rejected | MsgState::Failed(_) => "✕",
+    }
+}
+
+pub fn handle_key(app: &mut App, s: &mut BoardState, key: KeyEvent) -> ModeResult {
+    let wi = app.active_ws;
+    let msg_count = messages(app).len();
+    let note_count = app.ws().notes.len();
+    let (sel, count) = if s.notes {
+        (&mut s.note_sel, note_count)
+    } else {
+        (&mut s.msg_sel, msg_count)
+    };
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => return ModeResult::Close,
+        KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right => s.notes = !s.notes,
+        KeyCode::Up | KeyCode::Char('k') => *sel = sel.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => *sel = (*sel + 1).min(count.saturating_sub(1)),
+        KeyCode::Home | KeyCode::Char('g') => *sel = 0,
+        KeyCode::End | KeyCode::Char('G') => *sel = count.saturating_sub(1),
+        KeyCode::Char('c') => return ModeResult::Push(Mode::Compose(ComposeState::new(app))),
+        KeyCode::Char('a') if !s.notes => {
+            if let Some(id) = messages(app).get(s.msg_sel).map(|m| m.id) {
+                app.set_message_state(wi, id, &[MsgState::AwaitingApproval], MsgState::Queued);
+            }
+        }
+        KeyCode::Char('A') if !s.notes => {
+            let ids: Vec<u64> = messages(app)
+                .iter()
+                .filter(|m| m.state == MsgState::AwaitingApproval)
+                .map(|m| m.id)
+                .collect();
+            for id in ids {
+                app.set_message_state(wi, id, &[MsgState::AwaitingApproval], MsgState::Queued);
+            }
+        }
+        KeyCode::Char('x') if !s.notes => {
+            if let Some(id) = messages(app).get(s.msg_sel).map(|m| m.id) {
+                app.set_message_state(
+                    wi,
+                    id,
+                    &[MsgState::AwaitingApproval, MsgState::Queued],
+                    MsgState::Rejected,
+                );
+            }
+        }
+        KeyCode::Char('d') | KeyCode::Delete if s.notes => {
+            let key = app.ws().notes.keys().nth(s.note_sel).cloned();
+            if let Some(k) = key {
+                app.ws_mut().notes.remove(&k);
+                app.mark_state_dirty();
+                s.note_sel = s.note_sel.min(note_count.saturating_sub(2));
+            }
+        }
+        _ => {}
+    }
+    ModeResult::Keep
+}
+
+pub fn render(f: &mut Frame, app: &App, s: &BoardState) {
+    let t = &app.theme;
+    let area = super::overlay_area(f.area());
+    let ws_name = app.ws().name.clone();
+    let inner = super::dialog_frame(f, app, area, &format!("Message board · {ws_name}"), true);
+    let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+    let [left, right] = Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(body);
+    let [detail_area, notes_area] =
+        Layout::vertical([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(right);
+
+    let pane_block = |title: String, focused: bool| {
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(super::border_type(app.cfg.appearance.border_style))
+            .border_style(Style::new().fg(if focused { t.border_focused } else { t.border }))
+            .title(Span::styled(
+                format!(" {title} "),
+                Style::new().fg(if focused { t.accent } else { t.muted }).bold(),
+            ))
+    };
+
+    // Messages
+    let msgs = messages(app);
+    let to_approve = msgs.iter().filter(|m| m.state == MsgState::AwaitingApproval).count();
+    let title = if to_approve > 0 {
+        format!("Messages ({}) · {to_approve} to approve", msgs.len())
+    } else {
+        format!("Messages ({})", msgs.len())
+    };
+    let block = pane_block(title, !s.notes);
+    if msgs.is_empty() {
+        let text = vec![
+            Line::from(""),
+            Line::from(Span::styled("  No messages yet.", Style::new().fg(t.muted))),
+            Line::from(""),
+            Line::from(Span::styled(
+                "  Agents send them with: aiparty send <tab> \"<message>\"",
+                Style::new().fg(t.muted),
+            )),
+            Line::from(Span::styled(
+                "  or press c to write one yourself.",
+                Style::new().fg(t.muted),
+            )),
+        ];
+        f.render_widget(Paragraph::new(text).block(block), left);
+    } else {
+        let items: Vec<ListItem> = msgs
+            .iter()
+            .map(|m| {
+                let color = match m.state {
+                    MsgState::Queued => t.info,
+                    MsgState::AwaitingApproval => t.warning,
+                    MsgState::Delivered => t.success,
+                    _ => t.error,
+                };
+                let from = match m.from {
+                    None if m.raw => "aiparty".to_string(),
+                    None => "you".to_string(),
+                    Some(_) => m.reply_to.clone().unwrap_or_default(),
+                };
+                let first = m.body.lines().next().unwrap_or("").to_string();
+                ListItem::new(Line::from(vec![
+                    Span::styled(format!("{} ", state_icon(&m.state)), Style::new().fg(color)),
+                    Span::styled(format!("{:>4} ", ago(m.created)), Style::new().fg(t.muted)),
+                    Span::styled(format!("{from} → {}", m.to_label), Style::new().fg(t.fg).bold()),
+                    Span::styled(format!("  {first}"), Style::new().fg(t.muted)),
+                ]))
+            })
+            .collect();
+        let mut state = ListState::default().with_selected(Some(s.msg_sel.min(msgs.len() - 1)));
+        f.render_stateful_widget(
+            List::new(items)
+                .block(block)
+                .highlight_style(Style::new().bg(t.selection_bg).fg(t.selection_fg))
+                .highlight_symbol("▌"),
+            left,
+            &mut state,
+        );
+    }
+
+    // Detail of the selected message
+    let detail: Vec<Line> = match msgs.get(s.msg_sel) {
+        Some(m) => {
+            let mut v = vec![
+                Line::from(vec![
+                    Span::styled("From  ", Style::new().fg(t.muted)),
+                    Span::styled(m.from_label.clone(), Style::new().fg(t.fg)),
+                ]),
+                Line::from(vec![
+                    Span::styled("To    ", Style::new().fg(t.muted)),
+                    Span::styled(m.to_label.clone(), Style::new().fg(t.fg)),
+                ]),
+                Line::from(vec![
+                    Span::styled("State ", Style::new().fg(t.muted)),
+                    Span::styled(m.state.describe(), Style::new().fg(t.fg)),
+                ]),
+                Line::from(""),
+            ];
+            v.extend(
+                m.body
+                    .lines()
+                    .map(|l| Line::from(Span::styled(l.to_string(), Style::new().fg(t.fg)))),
+            );
+            v
+        }
+        None => vec![],
+    };
+    f.render_widget(
+        Paragraph::new(detail)
+            .wrap(Wrap { trim: false })
+            .block(pane_block("Message".into(), false)),
+        detail_area,
+    );
+
+    // Notes
+    let notes: Vec<(String, String)> = app.ws().notes.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let block = pane_block(format!("Notes ({})", notes.len()), s.notes);
+    if notes.is_empty() {
+        f.render_widget(
+            Paragraph::new(vec![
+                Line::from(""),
+                Line::from(Span::styled("  No notes yet.", Style::new().fg(t.muted))),
+                Line::from(Span::styled(
+                    "  aiparty note set <key> \"<value>\"",
+                    Style::new().fg(t.muted),
+                )),
+            ])
+            .block(block),
+            notes_area,
+        );
+    } else if s.notes {
+        // Focused: list keys, then the selected note's full text.
+        let sel = s.note_sel.min(notes.len() - 1);
+        let mut lines: Vec<Line> = notes
+            .iter()
+            .enumerate()
+            .map(|(i, (k, v))| {
+                let first = v.lines().next().unwrap_or("");
+                let style = if i == sel {
+                    Style::new().bg(t.selection_bg).fg(t.selection_fg)
+                } else {
+                    Style::new().fg(t.fg)
+                };
+                Line::from(vec![
+                    Span::styled(if i == sel { "▌" } else { " " }, Style::new().fg(t.accent)),
+                    Span::styled(format!("{k}: "), style.bold()),
+                    Span::styled(first.to_string(), style),
+                ])
+            })
+            .collect();
+        lines.push(Line::from(Span::styled(
+            "─".repeat(notes_area.width.saturating_sub(2) as usize),
+            Style::new().fg(t.border),
+        )));
+        lines.extend(
+            notes[sel]
+                .1
+                .lines()
+                .map(|l| Line::from(Span::styled(l.to_string(), Style::new().fg(t.fg)))),
+        );
+        f.render_widget(
+            Paragraph::new(lines).wrap(Wrap { trim: false }).block(block),
+            notes_area,
+        );
+    } else {
+        let lines: Vec<Line> = notes
+            .iter()
+            .map(|(k, v)| {
+                Line::from(vec![
+                    Span::styled(format!(" {k}: "), Style::new().fg(t.accent).bold()),
+                    Span::styled(v.lines().next().unwrap_or("").to_string(), Style::new().fg(t.fg)),
+                ])
+            })
+            .collect();
+        f.render_widget(Paragraph::new(lines).block(block), notes_area);
+    }
+
+    let hints: &[(&str, &str)] = if s.notes {
+        &[
+            ("↑↓", "select"),
+            ("d", "delete note"),
+            ("Tab", "messages"),
+            ("c", "compose"),
+            ("Esc", "close"),
+        ]
+    } else {
+        &[
+            ("↑↓", "select"),
+            ("a", "approve"),
+            ("A", "approve all"),
+            ("x", "reject/cancel"),
+            ("c", "compose"),
+            ("Tab", "notes"),
+            ("Esc", "close"),
+        ]
+    };
+    f.render_widget(Paragraph::new(super::hints_line(t, hints)), footer);
+}

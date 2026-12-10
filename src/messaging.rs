@@ -1,0 +1,514 @@
+//! Cross-tab messaging: message model, delivery rules, tab addressing and the
+//! briefing that tells agents how to collaborate.
+
+use std::time::{Duration, Instant};
+
+use crate::event::TabId;
+use crate::pty::AgentStatus;
+
+/// Keep at most this many messages per workspace.
+pub const MAX_MESSAGES: usize = 200;
+/// Don't deliver while the user typed in the target this recently.
+pub const USER_QUIET: Duration = Duration::from_secs(2);
+/// Minimum gap between two deliveries to the same tab (lets it start working).
+pub const DELIVERY_GAP: Duration = Duration::from_secs(3);
+/// Delay between pasting a message and pressing Enter.
+pub const ENTER_DELAY: Duration = Duration::from_millis(150);
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MsgState {
+    Queued,
+    AwaitingApproval,
+    Delivered,
+    Rejected,
+    Failed(String),
+}
+
+impl MsgState {
+    pub fn is_pending(&self) -> bool {
+        matches!(self, MsgState::Queued | MsgState::AwaitingApproval)
+    }
+
+    pub fn describe(&self) -> String {
+        match self {
+            MsgState::Queued => "queued (delivered when the tab is idle)".into(),
+            MsgState::AwaitingApproval => "waiting for the user's approval".into(),
+            MsgState::Delivered => "delivered".into(),
+            MsgState::Rejected => "rejected".into(),
+            MsgState::Failed(r) => format!("failed: {r}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Message {
+    pub id: u64,
+    /// None = sent by the user from the UI.
+    pub from: Option<TabId>,
+    /// e.g. `tab "api" (claude, ~/src/api)` or `the user`
+    pub from_label: String,
+    /// Title of the sending tab, used in the reply hint.
+    pub reply_to: Option<String>,
+    pub to: TabId,
+    pub to_label: String,
+    pub body: String,
+    pub enter: bool,
+    /// Deliver without waiting for the target to be idle.
+    pub immediate: bool,
+    pub created: u64,
+    pub state: MsgState,
+    /// Deliver `body` exactly as is (results of bridge requests).
+    pub raw: bool,
+}
+
+pub fn needs_approval(global: bool, ws_override: Option<bool>, from_tab: bool) -> bool {
+    from_tab && ws_override.unwrap_or(global)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Readiness {
+    Ready,
+    Wait,
+    Dead,
+}
+
+pub fn ready_to_deliver(
+    status: AgentStatus,
+    last_input: Option<Instant>,
+    last_delivery: Option<Instant>,
+    now: Instant,
+) -> Readiness {
+    if matches!(status, AgentStatus::Exited(_)) {
+        return Readiness::Dead;
+    }
+    let quiet = |t: Option<Instant>, d: Duration| t.is_none_or(|t| now.saturating_duration_since(t) >= d);
+    if status == AgentStatus::Idle && quiet(last_input, USER_QUIET) && quiet(last_delivery, DELIVERY_GAP) {
+        Readiness::Ready
+    } else {
+        Readiness::Wait
+    }
+}
+
+/// Resolve a tab reference (1-based number, exact title, or unique title
+/// prefix) against `titles` (in tab order). Returns the index.
+pub fn resolve_tab(titles: &[String], query: &str) -> Result<usize, String> {
+    let q = query.trim();
+    let list = || {
+        titles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| format!("{} {t}", i + 1))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if q.is_empty() {
+        return Err("empty tab name".into());
+    }
+    if let Ok(n) = q.parse::<usize>() {
+        if n >= 1 && n <= titles.len() {
+            return Ok(n - 1);
+        }
+        return Err(format!("there is no tab {n}; tabs: {}", list()));
+    }
+    let exact: Vec<usize> = (0..titles.len()).filter(|&i| titles[i] == q).collect();
+    match exact.len() {
+        1 => return Ok(exact[0]),
+        n if n > 1 => {
+            return Err(format!("'{q}' matches {n} tabs; use a number instead: {}", list()));
+        }
+        _ => {}
+    }
+    let lq = q.to_lowercase();
+    let prefix: Vec<usize> = (0..titles.len())
+        .filter(|&i| titles[i].to_lowercase().starts_with(&lq))
+        .collect();
+    match prefix.len() {
+        1 => Ok(prefix[0]),
+        0 => Err(format!("no tab named '{q}'; tabs: {}", list())),
+        _ => Err(format!("'{q}' is ambiguous; tabs: {}", list())),
+    }
+}
+
+/// The text typed into the receiving tab.
+/// `bridge`: the receiving agent is sandboxed and replies with blocks.
+pub fn format_delivery(header: bool, bridge: bool, m: &Message) -> String {
+    if !header || m.raw {
+        return m.body.clone();
+    }
+    let reply = match (&m.reply_to, bridge) {
+        (Some(t), false) => format!(
+            " — reply with: aiparty send \"{t}\" \"<message>\" (or a [[aiparty send \"{t}\"]] … [[/aiparty]] block if you can't run commands)"
+        ),
+        (Some(t), true) => format!(" — reply with a [[aiparty send \"{t}\"]] … [[/aiparty]] block"),
+        (None, _) => String::new(),
+    };
+    format!("[aiparty] Message from {}{reply}:\n{}", m.from_label, m.body)
+}
+
+/// Bytes to write for a paste of `text`.
+pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
+    if bracketed {
+        format!("\x1b[200~{normalized}\x1b[201~").into_bytes()
+    } else {
+        normalized.into_bytes()
+    }
+}
+
+pub fn status_name(s: AgentStatus) -> String {
+    match s {
+        AgentStatus::Starting => "starting".into(),
+        AgentStatus::Working => "working".into(),
+        AgentStatus::Idle => "idle".into(),
+        AgentStatus::NeedsInput => "needs-input".into(),
+        AgentStatus::Exited(c) => format!("exited({c})"),
+    }
+}
+
+/// Explains to an agent how to work with the other tabs.
+pub fn briefing(workspace: &str, title: &str) -> String {
+    format!(
+        "You are running inside aiparty (a terminal for running several AI agents side by side) as tab \"{title}\" \
+in workspace \"{workspace}\". Other tabs in this workspace run other agents or shells, possibly in other folders. \
+You can collaborate with them through the `aiparty` command in your shell:
+- aiparty tabs — list the tabs (number, title, agent, folder, status)
+- aiparty send <tab> \"<message>\" — message another tab (by number or title); it is delivered when that tab is idle
+- aiparty read <tab> --lines 40 — show the end of another tab's screen
+- aiparty note set <key> \"<value>\" / aiparty note get <key> / aiparty note list — notes shared by the whole workspace
+- aiparty wait <tab> — wait until another tab is idle
+- aiparty messages — recent messages in this workspace
+Messages from other tabs arrive as user input starting with \"[aiparty] Message from\"; answer them with aiparty send. \
+Use this when coordinating helps (handing off work, sharing findings, asking another agent about its part).
+If the `aiparty` command isn't available where you run (for example inside a container or sandbox), write blocks in \
+your reply instead, each marker on its own line; aiparty reads them from your output:
+[[aiparty send <tab>]]
+your message
+[[/aiparty]]
+Also [[aiparty tabs]], [[aiparty read <tab> 40]], [[aiparty note get <key>]], [[aiparty note list]], and \
+[[aiparty note set <key>]] … [[/aiparty]]. Results come back as messages starting with \"[aiparty] Result of\"."
+    )
+}
+
+/// Briefing for agents that can't run the `aiparty` command (sandboxed).
+pub fn briefing_bridge(workspace: &str, title: &str) -> String {
+    format!(
+        "You are running inside aiparty (a terminal for running several AI agents side by side) as tab \"{title}\" \
+in workspace \"{workspace}\". Other tabs in this workspace run other agents or shells. You are sandboxed and cannot run \
+the `aiparty` command, but aiparty reads what you write: to talk to other tabs, put one of these blocks in your reply \
+as plain text, each marker on its own line (replace <tab> with a tab number or title, <key> with a name):
+[[aiparty send <tab>]]
+your message (may span lines)
+[[/aiparty]]
+[[aiparty send all]] … [[/aiparty]] — message every other tab
+[[aiparty note set <key>]] … [[/aiparty]] — save a note shared by the workspace
+[[aiparty tabs]]  [[aiparty read <tab> 40]]  [[aiparty note get <key>]]  [[aiparty note list]]  [[aiparty messages]]
+Results arrive as messages starting with \"[aiparty] Result of\"; messages from other tabs start with \
+\"[aiparty] Message from\". Use this when coordinating helps."
+    )
+}
+
+pub const FIRST_MESSAGE_SUFFIX: &str =
+    "\n(This is an automatic briefing from aiparty, not a task. Acknowledge it in one short sentence.)";
+
+/// Replace `{briefing}` in an args template.
+pub fn expand_args(template: &[String], text: &str) -> Vec<String> {
+    template.iter().map(|a| a.replace("{briefing}", text)).collect()
+}
+
+// ------------------------------------------------------------ terminal bridge
+
+/// A request printed by a sandboxed agent as an `[[aiparty …]]` block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BridgeRequest {
+    /// Identifies the block, so redraws of the same text run it only once.
+    pub hash: u64,
+    /// The command line, e.g. `send 2`.
+    pub head: String,
+    pub op: crate::ipc::Op,
+}
+
+/// Leading decoration agent TUIs put before text (bullets, borders, quotes).
+fn clean_line(l: &str) -> &str {
+    l.trim_start_matches(|c: char| c.is_whitespace() || "│┃|⏺●•>`*".contains(c))
+        .trim_end_matches(|c: char| c.is_whitespace() || "│┃|`".contains(c))
+}
+
+fn unquote(s: &str) -> String {
+    s.trim().trim_matches(|c| c == '"' || c == '\'').trim().to_string()
+}
+
+fn hash_block(head: &str, body: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    head.hash(&mut h);
+    body.hash(&mut h);
+    h.finish()
+}
+
+/// Turn a block's command line (and body) into an operation.
+fn bridge_op(head: &str, body: Option<&str>) -> Option<crate::ipc::Op> {
+    use crate::ipc::Op;
+    if head.contains('<') || head.contains('>') {
+        return None; // a placeholder from the instructions, e.g. `send <tab>`
+    }
+    let (cmd, rest) = head.split_once(' ').unwrap_or((head, ""));
+    let rest = rest.trim();
+    Some(match cmd {
+        "tabs" => Op::Tabs,
+        "messages" => Op::Messages { last: 20 },
+        "whoami" => Op::WhoAmI,
+        "read" => {
+            let mut parts: Vec<&str> = rest.split_whitespace().collect();
+            let lines = match parts.last().and_then(|l| l.parse::<usize>().ok()) {
+                Some(n) if parts.len() > 1 => {
+                    parts.pop();
+                    n
+                }
+                _ => 40,
+            };
+            let tab = unquote(&parts.join(" "));
+            if tab.is_empty() {
+                return None;
+            }
+            Op::Read { tab, lines }
+        }
+        "note" => {
+            let (sub, key) = rest.split_once(' ').unwrap_or((rest, ""));
+            let key = unquote(key);
+            match sub {
+                "list" => Op::NoteList,
+                "get" if !key.is_empty() => Op::NoteGet { key },
+                "rm" if !key.is_empty() => Op::NoteRm { key },
+                "set" if !key.is_empty() => Op::NoteSet {
+                    key,
+                    value: body?.to_string(),
+                },
+                _ => return None,
+            }
+        }
+        "send" => {
+            let body = body?.trim().to_string();
+            if rest.is_empty() || body.is_empty() {
+                return None;
+            }
+            if rest == "all" {
+                Op::Send {
+                    to: vec![],
+                    all: true,
+                    body,
+                    enter: true,
+                }
+            } else {
+                let to = rest.split(',').map(unquote).filter(|t| !t.is_empty()).collect();
+                Op::Send {
+                    to,
+                    all: false,
+                    body,
+                    enter: true,
+                }
+            }
+        }
+        _ => return None,
+    })
+}
+
+fn needs_body(head: &str) -> bool {
+    head.starts_with("send ") || head.starts_with("note set ")
+}
+
+/// Find complete `[[aiparty …]]` blocks in screen text.
+pub fn parse_bridge_blocks(text: &str) -> Vec<BridgeRequest> {
+    let lines: Vec<&str> = text.lines().map(clean_line).collect();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < lines.len() {
+        let l = lines[i];
+        i += 1;
+        let Some(head) = l.strip_prefix("[[aiparty ").and_then(|h| h.strip_suffix("]]")) else {
+            continue;
+        };
+        let head = head.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !needs_body(&head) {
+            if let Some(op) = bridge_op(&head, None) {
+                out.push(BridgeRequest {
+                    hash: hash_block(&head, ""),
+                    head,
+                    op,
+                });
+            }
+            continue;
+        }
+        let Some(end) = lines[i..].iter().position(|l| *l == "[[/aiparty]]") else {
+            continue; // not finished (yet)
+        };
+        // Another block starts inside this one: this one is broken, skip it.
+        if lines[i..i + end].iter().any(|l| l.starts_with("[[aiparty ")) {
+            continue;
+        }
+        let body = lines[i..i + end].join("\n");
+        i += end + 1;
+        if let Some(op) = bridge_op(&head, Some(&body)) {
+            out.push(BridgeRequest {
+                hash: hash_block(&head, &body),
+                head,
+                op,
+            });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn titles(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn resolves_tabs() {
+        let t = titles(&["api", "web", "shell", "shell", "webhooks"]);
+        assert_eq!(resolve_tab(&t, "2"), Ok(1));
+        assert!(resolve_tab(&t, "9").unwrap_err().contains("no tab 9"));
+        assert_eq!(resolve_tab(&t, "api"), Ok(0));
+        assert_eq!(resolve_tab(&t, "web"), Ok(1)); // exact beats prefix
+        assert_eq!(resolve_tab(&t, "WebH"), Ok(4));
+        assert!(resolve_tab(&t, "shell").unwrap_err().contains("matches 2 tabs"));
+        assert!(resolve_tab(&t, "x").unwrap_err().contains("no tab named"));
+        assert!(resolve_tab(&t, "we").unwrap_err().contains("ambiguous"));
+    }
+
+    #[test]
+    fn approval_rules() {
+        assert!(!needs_approval(false, None, true));
+        assert!(needs_approval(true, None, true));
+        assert!(!needs_approval(true, Some(false), true));
+        assert!(needs_approval(false, Some(true), true));
+        // the user's own messages never need approval
+        assert!(!needs_approval(true, Some(true), false));
+    }
+
+    #[test]
+    fn delivery_readiness() {
+        let now = Instant::now() + Duration::from_secs(60);
+        let long_ago = Some(now - Duration::from_secs(30));
+        let recent = Some(now - Duration::from_millis(500));
+        assert_eq!(ready_to_deliver(AgentStatus::Idle, None, None, now), Readiness::Ready);
+        assert_eq!(
+            ready_to_deliver(AgentStatus::Idle, long_ago, long_ago, now),
+            Readiness::Ready
+        );
+        assert_eq!(ready_to_deliver(AgentStatus::Working, None, None, now), Readiness::Wait);
+        assert_eq!(
+            ready_to_deliver(AgentStatus::NeedsInput, None, None, now),
+            Readiness::Wait
+        );
+        assert_eq!(
+            ready_to_deliver(AgentStatus::Starting, None, None, now),
+            Readiness::Wait
+        );
+        assert_eq!(ready_to_deliver(AgentStatus::Idle, recent, None, now), Readiness::Wait);
+        assert_eq!(ready_to_deliver(AgentStatus::Idle, None, recent, now), Readiness::Wait);
+        assert_eq!(
+            ready_to_deliver(AgentStatus::Exited(0), None, None, now),
+            Readiness::Dead
+        );
+    }
+
+    #[test]
+    fn formats_and_pastes() {
+        let m = Message {
+            id: 1,
+            from: Some(7),
+            from_label: "tab \"api\" (claude, ~/api)".into(),
+            reply_to: Some("api".into()),
+            to: 8,
+            to_label: "web".into(),
+            body: "line1\nline2".into(),
+            enter: true,
+            immediate: false,
+            created: 0,
+            state: MsgState::Queued,
+            raw: false,
+        };
+        let text = format_delivery(true, false, &m);
+        assert!(text.starts_with("[aiparty] Message from tab \"api\""));
+        assert!(text.contains("aiparty send \"api\""));
+        assert!(text.ends_with("line1\nline2"));
+        assert_eq!(format_delivery(false, false, &m), "line1\nline2");
+        assert!(format_delivery(true, true, &m).contains("[[aiparty send \"api\"]]"));
+        assert_eq!(paste_bytes("a\nb", false), b"a\rb");
+        assert_eq!(paste_bytes("a\nb", true), b"\x1b[200~a\rb\x1b[201~");
+    }
+
+    #[test]
+    fn parses_bridge_blocks() {
+        use crate::ipc::Op;
+        let screen = "\
+some output
+⏺ Sure, I'll tell the API tab.
+  [[aiparty send 2]]
+  please regenerate
+  the client
+  [[/aiparty]]
+│ [[aiparty tabs]]                  │
+[[aiparty send <tab>]]
+x
+[[/aiparty]]
+[[aiparty note set spec]]
+v2 api
+[[/aiparty]]
+[[aiparty read \"web\" 10]]
+[[aiparty send all]]
+unfinished
+[[aiparty send 3]]
+broken
+[[aiparty send 4]]
+ok
+[[/aiparty]]";
+        let r = parse_bridge_blocks(screen);
+        let ops: Vec<&Op> = r.iter().map(|b| &b.op).collect();
+        assert_eq!(
+            ops,
+            vec![
+                &Op::Send {
+                    to: vec!["2".into()],
+                    all: false,
+                    body: "please regenerate\nthe client".into(),
+                    enter: true
+                },
+                &Op::Tabs,
+                &Op::NoteSet {
+                    key: "spec".into(),
+                    value: "v2 api".into()
+                },
+                &Op::Read {
+                    tab: "web".into(),
+                    lines: 10
+                },
+                &Op::Send {
+                    to: vec!["4".into()],
+                    all: false,
+                    body: "ok".into(),
+                    enter: true
+                },
+            ]
+        );
+        // the same block always has the same hash; different blocks differ
+        assert_eq!(parse_bridge_blocks(screen)[0].hash, r[0].hash);
+        assert_ne!(r[0].hash, r[1].hash);
+        // the instructions themselves contain no runnable block
+        assert!(parse_bridge_blocks(&briefing_bridge("ws", "t")).is_empty());
+        assert!(parse_bridge_blocks(&briefing("ws", "t")).is_empty());
+        assert!(briefing("ws", "t").contains("[[aiparty send <tab>]]"));
+    }
+
+    #[test]
+    fn briefing_args_are_expanded() {
+        let b = briefing("ws", "api");
+        assert!(b.contains("tab \"api\"") && b.contains("workspace \"ws\"") && b.contains("aiparty send"));
+        let args = expand_args(&["--append-system-prompt".into(), "{briefing}".into()], "HELLO");
+        assert_eq!(args, vec!["--append-system-prompt", "HELLO"]);
+    }
+}

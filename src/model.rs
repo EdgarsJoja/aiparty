@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::event::TabId;
+use crate::messaging::{Message, MsgState};
 use crate::pty::{AgentStatus, PtySession};
 
 pub struct Tab {
@@ -17,9 +19,31 @@ pub struct Tab {
     pub working_since: Option<Instant>,
     /// Something happened while the tab wasn't visible.
     pub attention: bool,
+    /// Briefing to paste once the agent is first idle (first-message mode).
+    pub briefing_pending: Option<String>,
+    /// Press Enter at this time (after a pasted message).
+    pub pending_enter_at: Option<Instant>,
+    pub last_delivery: Option<Instant>,
+    /// Profile of an agent started by hand in this (shell) tab, while it runs.
+    pub detected: Option<String>,
+    pub detect_checked: Option<Instant>,
+    /// Process group of the last agent we briefed (brief each run once).
+    pub briefed_pid: Option<i32>,
+    pub cwd_checked: Option<Instant>,
+    /// The process's directory at the last check; `cwd` follows only changes,
+    /// so an explicit move (workspace root edit) isn't undone.
+    pub seen_cwd: Option<PathBuf>,
+    /// `[[aiparty …]]` blocks already handled (or typed in by aiparty itself).
+    pub bridge_seen: std::collections::HashSet<u64>,
+    pub bridge_checked: Option<Instant>,
 }
 
 impl Tab {
+    /// The profile that describes what currently runs in the tab.
+    pub fn effective_profile(&self) -> &str {
+        self.detected.as_deref().unwrap_or(&self.profile)
+    }
+
     pub fn new(id: TabId, profile: &str, cwd: PathBuf) -> Tab {
         Tab {
             id,
@@ -33,6 +57,16 @@ impl Tab {
             last_input: None,
             working_since: None,
             attention: false,
+            briefing_pending: None,
+            pending_enter_at: None,
+            last_delivery: None,
+            detected: None,
+            detect_checked: None,
+            briefed_pid: None,
+            cwd_checked: None,
+            seen_cwd: None,
+            bridge_seen: Default::default(),
+            bridge_checked: None,
         }
     }
 
@@ -47,6 +81,12 @@ pub struct Workspace {
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
     pub created_at: u64,
+    /// Message log (cross-tab messages), newest last.
+    pub messages: Vec<Message>,
+    /// Notes shared by all tabs (`aiparty note …`).
+    pub notes: BTreeMap<String, String>,
+    /// Require approval for agent messages: None = use the global setting.
+    pub approval: Option<bool>,
 }
 
 impl Workspace {
@@ -57,6 +97,9 @@ impl Workspace {
             tabs: vec![],
             active_tab: 0,
             created_at: now_unix(),
+            messages: vec![],
+            notes: BTreeMap::new(),
+            approval: None,
         }
     }
 
@@ -109,6 +152,21 @@ impl Workspace {
 
     pub fn any_working(&self) -> bool {
         self.tabs.iter().any(|t| t.status == AgentStatus::Working)
+    }
+
+    /// Messages waiting to be delivered to (or approved for) this tab.
+    pub fn pending_for(&self, tab: TabId) -> usize {
+        self.messages
+            .iter()
+            .filter(|m| m.to == tab && m.state.is_pending())
+            .count()
+    }
+
+    pub fn awaiting_approval(&self) -> usize {
+        self.messages
+            .iter()
+            .filter(|m| m.state == MsgState::AwaitingApproval)
+            .count()
     }
 
     pub fn running_count(&self) -> usize {

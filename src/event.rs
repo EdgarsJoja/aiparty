@@ -13,6 +13,8 @@ pub enum AppEvent {
     PtyOutput(TabId),
     /// The tab's child process exited with this code.
     PtyExit(TabId, i32),
+    /// A request from the `aiparty` CLI, with the channel to answer on.
+    Ipc(crate::ipc::Request, Sender<crate::ipc::Response>),
 }
 
 /// Spawn the thread that forwards terminal input events.

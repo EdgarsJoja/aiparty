@@ -27,6 +27,7 @@ pub struct Config {
     pub general: GeneralConfig,
     pub notifications: NotificationConfig,
     pub appearance: AppearanceConfig,
+    pub messaging: MessagingConfig,
     /// Action name -> space-separated list of chords, e.g. `next_tab = "alt+right"`.
     pub keys: BTreeMap<String, String>,
     #[serde(rename = "profile")]
@@ -43,6 +44,54 @@ pub struct GeneralConfig {
     pub restore_session: bool,
     pub confirm_close_running: bool,
     pub scrollback_lines: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MessagingConfig {
+    /// Allow tabs to talk to each other through the `aiparty` CLI.
+    pub enabled: bool,
+    /// Hold messages sent by agents until the user approves them
+    /// (workspaces can override this).
+    pub require_approval: bool,
+    /// Tell agents about aiparty and the other tabs when they start.
+    pub briefing: bool,
+    pub toast_on_delivery: bool,
+    /// Recognise agents started by hand inside a shell tab.
+    pub detect_agents: bool,
+}
+
+impl Default for MessagingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            require_approval: false,
+            briefing: true,
+            toast_on_delivery: false,
+            detect_agents: true,
+        }
+    }
+}
+
+/// How an agent is told about aiparty when it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BriefingMode {
+    /// Add `briefing_args` (with `{briefing}` replaced) to the command line.
+    Args,
+    /// Paste the briefing as the first message once the agent is idle.
+    FirstMessage,
+    None,
+}
+
+impl BriefingMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Args => "args",
+            Self::FirstMessage => "first-message",
+            Self::None => "none",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,6 +151,91 @@ pub struct AgentProfile {
     pub idle_patterns: Vec<String>,
     /// Whether this profile triggers notifications.
     pub notify: bool,
+    /// Unset = the default for this kind of agent (see `briefing_mode`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub briefing: Option<BriefingMode>,
+    /// Args added in `args` briefing mode; `{briefing}` is replaced by the text.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub briefing_args: Vec<String>,
+    /// Prefix delivered messages with "[aiparty] Message from …".
+    /// Unset = on for agents, off for plain shells.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_header: Option<bool>,
+    /// The agent can't run the `aiparty` command (container / sandbox): it talks
+    /// to other tabs by printing `[[aiparty …]]` blocks instead.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sandboxed: bool,
+}
+
+/// The program name of a command, e.g. "claude" for "/usr/bin/claude".
+pub fn command_name(command: &str) -> &str {
+    let first = command.split_whitespace().next().unwrap_or("");
+    first.rsplit('/').next().unwrap_or(first)
+}
+
+const FIRST_MESSAGE_AGENTS: &[&str] = &[
+    "codex",
+    "gemini",
+    "aider",
+    "opencode",
+    "amp",
+    "cursor-agent",
+    "goose",
+    "crush",
+];
+
+impl Config {
+    /// The agent profile whose command runs the program `name` (not shells).
+    pub fn profile_for_command(&self, name: &str) -> Option<&AgentProfile> {
+        self.profiles
+            .iter()
+            .find(|p| !p.command.trim().is_empty() && command_name(&p.command) == name)
+    }
+}
+
+impl AgentProfile {
+    pub fn briefing_mode(&self) -> BriefingMode {
+        if let Some(m) = self.briefing {
+            return m;
+        }
+        match command_name(&self.command) {
+            "claude" => BriefingMode::Args,
+            c if FIRST_MESSAGE_AGENTS.contains(&c) => BriefingMode::FirstMessage,
+            // Any other agent (shells have no command) is briefed by a first message.
+            _ if !self.command.trim().is_empty() => BriefingMode::FirstMessage,
+            _ => BriefingMode::None,
+        }
+    }
+
+    pub fn briefing_args(&self) -> Vec<String> {
+        if !self.briefing_args.is_empty() {
+            return self.briefing_args.clone();
+        }
+        match command_name(&self.command) {
+            "claude" => vec!["--append-system-prompt".into(), "{briefing}".into()],
+            _ => vec![],
+        }
+    }
+
+    /// Needs-input patterns; agents without their own get the defaults
+    /// (approval and folder-trust prompts), so nothing is typed into them.
+    pub fn effective_idle_patterns(&self) -> Vec<String> {
+        let own: Vec<String> = self
+            .idle_patterns
+            .iter()
+            .filter(|s| !s.trim().is_empty())
+            .cloned()
+            .collect();
+        if own.is_empty() && !self.command.trim().is_empty() {
+            vec![APPROVAL_PATTERNS.join("|")]
+        } else {
+            own
+        }
+    }
+
+    pub fn message_header(&self) -> bool {
+        self.message_header.unwrap_or(!self.command.trim().is_empty())
+    }
 }
 
 impl Default for AgentProfile {
@@ -114,6 +248,10 @@ impl Default for AgentProfile {
             icon: "◇".into(),
             idle_patterns: vec![],
             notify: true,
+            briefing: None,
+            briefing_args: vec![],
+            message_header: None,
+            sandboxed: false,
         }
     }
 }
@@ -156,8 +294,11 @@ impl Default for AppearanceConfig {
     }
 }
 
-const APPROVAL_PATTERNS: &[&str] = &[
+pub const APPROVAL_PATTERNS: &[&str] = &[
     r"Do you want to",
+    r"(?i)trust the files in this folder",
+    r"(?i)one you trust",
+    r"Yes, proceed",
     r"(?i)\(y/n\)",
     r"(?i)\[y/n\]",
     r"Allow (once|always)",
@@ -196,6 +337,7 @@ impl Default for Config {
             general: GeneralConfig::default(),
             notifications: NotificationConfig::default(),
             appearance: AppearanceConfig::default(),
+            messaging: MessagingConfig::default(),
             keys: BTreeMap::new(),
             profiles: default_profiles(),
         }
@@ -270,6 +412,66 @@ mod tests {
         assert_eq!(cfg.theme, "nord");
         assert!(!cfg.notifications.desktop);
         assert!(cfg.notifications.toasts);
+    }
+
+    #[test]
+    fn finds_profile_for_command() {
+        let c = Config::default();
+        assert_eq!(c.profile_for_command("claude").unwrap().name, "claude");
+        assert_eq!(c.profile_for_command("codex").unwrap().name, "codex");
+        assert!(c.profile_for_command("zsh").is_none());
+        assert!(c.profile_for_command("").is_none());
+        let mut c2 = c.clone();
+        c2.profiles.push(AgentProfile {
+            name: "x".into(),
+            command: "/usr/bin/xagent --fast".into(),
+            ..Default::default()
+        });
+        assert_eq!(c2.profile_for_command("xagent").unwrap().name, "x");
+    }
+
+    #[test]
+    fn briefing_defaults_by_agent() {
+        let p = default_profiles();
+        let get = |n: &str| p.iter().find(|x| x.name == n).unwrap().clone();
+        assert_eq!(get("claude").briefing_mode(), BriefingMode::Args);
+        assert_eq!(
+            get("claude").briefing_args(),
+            vec!["--append-system-prompt", "{briefing}"]
+        );
+        assert_eq!(get("codex").briefing_mode(), BriefingMode::FirstMessage);
+        assert_eq!(get("shell").briefing_mode(), BriefingMode::None);
+        assert!(!get("shell").message_header());
+        assert!(get("claude").message_header());
+        let mut custom = AgentProfile {
+            command: "/opt/bin/claude".into(),
+            ..Default::default()
+        };
+        assert_eq!(custom.briefing_mode(), BriefingMode::Args);
+        custom.briefing = Some(BriefingMode::None);
+        assert_eq!(custom.briefing_mode(), BriefingMode::None);
+        let boxed = AgentProfile {
+            command: "aiclaude".into(),
+            sandboxed: true,
+            ..Default::default()
+        };
+        assert_eq!(boxed.briefing_mode(), BriefingMode::FirstMessage);
+        let unknown = AgentProfile {
+            command: "aiclaude".into(),
+            ..Default::default()
+        };
+        assert_eq!(unknown.briefing_mode(), BriefingMode::FirstMessage);
+        let off = AgentProfile {
+            command: "aiclaude".into(),
+            briefing: Some(BriefingMode::None),
+            ..Default::default()
+        };
+        assert_eq!(off.briefing_mode(), BriefingMode::None);
+        assert_eq!(AgentProfile::default().briefing_mode(), BriefingMode::None);
+        // An old config without the new fields still gets the defaults.
+        let old: Config = toml::from_str("[[profile]]\nname = \"claude\"\ncommand = \"claude\"\n").unwrap();
+        assert_eq!(old.profiles[0].briefing_mode(), BriefingMode::Args);
+        assert!(old.messaging.enabled);
     }
 
     #[test]

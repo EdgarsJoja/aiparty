@@ -2,10 +2,13 @@
 
 mod action;
 mod app;
+mod cli;
 mod config;
 mod event;
 mod fuzzy;
+mod ipc;
 mod keymap;
+mod messaging;
 mod model;
 mod notify;
 mod persistence;
@@ -40,6 +43,9 @@ pub struct Cli {
     /// Ignore the saved session and start fresh.
     #[arg(long)]
     pub no_restore: bool,
+    /// Client commands, used from inside a tab to talk to other tabs.
+    #[command(subcommand)]
+    pub command: Option<cli::Command>,
 }
 
 fn init_logging() {
@@ -60,7 +66,10 @@ fn init_logging() {
 
 fn main() -> Result<()> {
     color_eyre::install()?;
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    if let Some(cmd) = cli.command.take() {
+        std::process::exit(cli::run(cmd));
+    }
     init_logging();
 
     let (cfg, config_path) = config::load_or_create();

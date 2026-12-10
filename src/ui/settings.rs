@@ -6,7 +6,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph};
+use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 
 use super::dialogs::ProfileEditorState;
 use super::input::TextInput;
@@ -15,9 +15,10 @@ use crate::app::{App, Mode, ModeResult};
 use crate::config::{AgentProfile, BorderStyle};
 use crate::keymap::{Chord, Keymap};
 
-pub const CATEGORIES: [&str; 5] = [
+pub const CATEGORIES: [&str; 6] = [
     "General",
     "Notifications",
+    "Messaging",
     "Appearance",
     "Agent profiles",
     "Keybindings",
@@ -44,6 +45,11 @@ pub enum Item {
     Border,
     AsciiIcons,
     StatusBar,
+    MsgEnabled,
+    MsgApproval,
+    MsgBriefing,
+    MsgToast,
+    MsgDetect,
     Profile(usize),
     AddProfile,
     Key(Action),
@@ -74,8 +80,9 @@ pub fn items(app: &App, category: usize) -> Vec<Item> {
             Cooldown,
             TestNotification,
         ],
-        2 => vec![Theme, Border, AsciiIcons, StatusBar],
-        3 => {
+        2 => vec![MsgEnabled, MsgApproval, MsgBriefing, MsgDetect, MsgToast],
+        3 => vec![Theme, Border, AsciiIcons, StatusBar],
+        4 => {
             let mut v: Vec<Item> = (0..app.cfg.profiles.len()).map(Profile).collect();
             v.push(AddProfile);
             v
@@ -106,6 +113,11 @@ fn item_label(app: &App, item: Item) -> String {
         Border => "Border style".into(),
         AsciiIcons => "ASCII icons (no Unicode symbols)".into(),
         StatusBar => "Show status bar".into(),
+        MsgEnabled => "Tabs can message each other".into(),
+        MsgApproval => "Require my approval for messages".into(),
+        MsgBriefing => "Brief agents at startup".into(),
+        MsgToast => "Toast when a message is delivered".into(),
+        MsgDetect => "Detect agents started from a shell".into(),
         Profile(i) => app
             .cfg
             .profiles
@@ -155,6 +167,11 @@ fn item_value(app: &App, item: Item) -> Value {
         Border => Value::Choice(c.appearance.border_style.name().into()),
         AsciiIcons => Value::Toggle(c.appearance.ascii_icons),
         StatusBar => Value::Toggle(c.appearance.show_status_bar),
+        MsgEnabled => Value::Toggle(c.messaging.enabled),
+        MsgApproval => Value::Toggle(c.messaging.require_approval),
+        MsgBriefing => Value::Toggle(c.messaging.briefing),
+        MsgToast => Value::Toggle(c.messaging.toast_on_delivery),
+        MsgDetect => Value::Toggle(c.messaging.detect_agents),
         Profile(i) => Value::Text(
             c.profiles
                 .get(i)
@@ -188,6 +205,11 @@ fn toggle(app: &mut App, item: Item) -> bool {
         NotifyVisible => &mut n.notify_visible_tab,
         AsciiIcons => &mut c.appearance.ascii_icons,
         StatusBar => &mut c.appearance.show_status_bar,
+        MsgEnabled => &mut c.messaging.enabled,
+        MsgApproval => &mut c.messaging.require_approval,
+        MsgBriefing => &mut c.messaging.briefing,
+        MsgToast => &mut c.messaging.toast_on_delivery,
+        MsgDetect => &mut c.messaging.detect_agents,
         _ => return false,
     };
     *slot = !*slot;
@@ -331,10 +353,12 @@ pub fn handle_key(app: &mut App, s: &mut SettingsState, key: KeyEvent) -> ModeRe
                 return ModeResult::Push(Mode::ProfileEditor(ProfileEditorState::new(Some(i), &p)));
             }
             Item::AddProfile => {
-                return ModeResult::Push(Mode::ProfileEditor(ProfileEditorState::new(
-                    None,
-                    &AgentProfile::default(),
-                )));
+                // New profiles start with the default approval/trust prompt patterns.
+                let p = AgentProfile {
+                    idle_patterns: vec![crate::config::APPROVAL_PATTERNS.join("|")],
+                    ..Default::default()
+                };
+                return ModeResult::Push(Mode::ProfileEditor(ProfileEditorState::new(None, &p)));
             }
             Item::Key(_) => s.capturing = true,
             other => {
@@ -486,6 +510,9 @@ pub fn render(f: &mut Frame, app: &App, s: &SettingsState) {
             }
         }
         if let Item::Profile(pi) = item {
+            if app.cfg.profiles.get(*pi).is_some_and(|p| p.sandboxed) {
+                spans.push(Span::styled("  (sandboxed)", Style::new().fg(t.info).italic()));
+            }
             if app.cfg.profiles.get(*pi).is_some_and(|p| !p.notify) {
                 spans.push(Span::styled("  (no notifications)", Style::new().fg(t.muted).italic()));
             }
@@ -515,8 +542,38 @@ pub fn render(f: &mut Frame, app: &App, s: &SettingsState) {
         input.render(f, r, t, true, "empty = default");
     }
 
+    // Explain messaging.
+    if s.category == 2 && opt_inner.height > list.len() as u16 + 8 {
+        let y = opt_inner.y + list.len() as u16 + 1;
+        let board = app.keymap.hint(Action::MessageBoard);
+        let send = app.keymap.hint(Action::SendToTab);
+        let text = vec![
+            Line::from(Span::styled(
+                " Agents in a workspace talk through the `aiparty` command (tabs, send, read, note, wait).",
+                Style::new().fg(t.muted),
+            )),
+            Line::from(Span::styled(
+                " Messages are typed into the target tab once it is idle.",
+                Style::new().fg(t.muted),
+            )),
+            Line::from(Span::styled(
+                format!(" {board} message board · {send} send a message · each workspace can override approval."),
+                Style::new().fg(t.muted),
+            )),
+        ];
+        f.render_widget(
+            Paragraph::new(text).wrap(Wrap { trim: false }),
+            Rect::new(
+                opt_inner.x,
+                y,
+                opt_inner.width,
+                opt_inner.height.saturating_sub(list.len() as u16 + 1),
+            ),
+        );
+    }
+
     // Theme preview strip in Appearance.
-    if s.category == 2 && opt_inner.height > list.len() as u16 + 4 {
+    if s.category == 3 && opt_inner.height > list.len() as u16 + 4 {
         let y = opt_inner.y + list.len() as u16 + 2;
         let swatch = |name: &str, c| {
             vec![

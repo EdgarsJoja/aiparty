@@ -28,7 +28,11 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
         .map(|(i, tab)| {
             let active = i == ws.active_tab;
             let (icon, icon_style) = super::status_icon(app, tab.status, tab.attention);
-            let label = format!(" {} ", tab.title);
+            // An agent started by hand in a shell tab shows its icon.
+            let label = match tab.detected.as_ref().and_then(|d| app.cfg.profile(d)) {
+                Some(p) => format!(" {} {} ", p.icon, tab.title),
+                None => format!(" {} ", tab.title),
+            };
             let base = if active {
                 Style::new().bg(t.tab_active_bg).fg(t.tab_active_fg).bold()
             } else if tab.attention {
@@ -38,12 +42,19 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
             };
             let icon_style = if active { base } else { icon_style };
             let num = if i < 9 { format!(" {}", i + 1) } else { " ".into() };
-            let spans = vec![
+            let mut spans = vec![
                 Span::styled(num.clone(), base.not_bold().dim()),
                 Span::styled(format!(" {icon}"), icon_style),
                 Span::styled(label.clone(), base),
             ];
-            let w = num.width() + 1 + icon.width() + label.width();
+            let mut w = num.width() + 1 + icon.width() + label.width();
+            let pending = ws.pending_for(tab.id);
+            if pending > 0 {
+                let mail = if app.cfg.appearance.ascii_icons { "@" } else { "✉" };
+                let m = format!("{mail}{pending} ");
+                w += m.width();
+                spans.push(Span::styled(m, if active { base } else { Style::new().fg(t.info) }));
+            }
             (spans, w)
         })
         .collect();
