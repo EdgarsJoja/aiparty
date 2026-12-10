@@ -11,13 +11,22 @@ Each **tab** is a real terminal (PTY) and tabs are grouped into **workspaces**.
  NORMAL  ~/src/backend │ claude      Alt+←/→ tabs  Alt+T new  Alt+M workspaces  Alt+P palette
 ```
 
+## Install
+
+```sh
+make install                         # optimized build → ~/.local/bin/aiparty
+sudo make install PREFIX=/usr/local  # or system-wide
+cargo install --path . --locked      # or via cargo → ~/.cargo/bin/aiparty
+make uninstall                       # remove (same PREFIX as install)
+```
+
 ## Run
 
 ```sh
-cargo run --release              # restore last session (or start a "default" workspace)
-cargo run --release -- -w api    # open/create workspace "api"
-cargo run --release -- --new x   # create workspace "x" in the current directory
-cargo run --release -- --no-restore
+aiparty                  # restore last session (or start a "default" workspace)
+aiparty -w api           # open/create workspace "api"
+aiparty --new x          # create workspace "x" in the current directory
+aiparty --no-restore
 ```
 
 ## Keys (all configurable)
@@ -166,6 +175,7 @@ Session state lives in `~/.local/share/aiparty/state.json` and logs in `~/.local
 ## Development
 
 ```sh
+cargo run --release -- -w api                # run from source
 cargo test                                   # unit tests + end-to-end tests (real binary in a PTY)
 cargo test --test e2e dump_screens -- --ignored --nocapture   # print every screen for a visual check
 cargo clippy --all-targets -- -D warnings

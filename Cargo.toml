@@ -2,6 +2,7 @@
 name = "aiparty"
 version = "0.1.0"
 edition = "2024"
+description = "Keyboard-driven terminal UI for running many CLI AI agents side by side"
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
@@ -18,3 +19,9 @@ tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 unicode-width = "0.2.3"
 vt100 = "0.18"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
