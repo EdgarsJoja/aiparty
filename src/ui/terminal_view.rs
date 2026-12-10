@@ -1,0 +1,216 @@
+//! Renders a vt100 screen into a ratatui buffer, plus the terminal pane chrome.
+
+use ratatui::Frame;
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Alignment, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Paragraph, Wrap};
+
+use crate::app::App;
+use crate::pty::AgentStatus;
+use crate::theme::Theme;
+
+fn map_color(c: vt100::Color, default: Color) -> Color {
+    match c {
+        vt100::Color::Default => default,
+        vt100::Color::Idx(i) => Color::Indexed(i),
+        vt100::Color::Rgb(r, g, b) => Color::Rgb(r, g, b),
+    }
+}
+
+/// Draw the screen into `area`. Returns the cursor position if it should be shown.
+pub fn render_screen(buf: &mut Buffer, area: Rect, screen: &vt100::Screen, theme: &Theme) -> Option<(u16, u16)> {
+    let (rows, cols) = screen.size();
+    let rows = rows.get().min(area.height);
+    let cols = cols.get().min(area.width);
+    for row in 0..rows {
+        for col in 0..cols {
+            let Some(cell) = screen.cell(row, col) else { continue };
+            if cell.is_wide_continuation() {
+                continue;
+            }
+            let mut fg = map_color(cell.fgcolor(), theme.fg);
+            let mut bg = map_color(cell.bgcolor(), theme.bg);
+            if cell.inverse() {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            let mut m = Modifier::empty();
+            if cell.bold() {
+                m |= Modifier::BOLD;
+            }
+            if cell.dim() {
+                m |= Modifier::DIM;
+            }
+            if cell.italic() {
+                m |= Modifier::ITALIC;
+            }
+            if cell.underline() {
+                m |= Modifier::UNDERLINED;
+            }
+            if let Some(out) = buf.cell_mut((area.x + col, area.y + row)) {
+                let contents = cell.contents();
+                out.set_symbol(if contents.is_empty() { " " } else { contents });
+                out.set_style(Style::new().fg(fg).bg(bg).add_modifier(m));
+            }
+        }
+    }
+    if screen.hide_cursor() || screen.scrollback() > 0 {
+        return None;
+    }
+    let (cr, cc) = screen.cursor_position();
+    (cr < rows && cc < cols).then_some((area.x + cc, area.y + cr))
+}
+
+pub fn render_pane(f: &mut Frame, app: &App, area: Rect) {
+    let t = &app.theme;
+    let ws = app.ws();
+    let tab = ws.active();
+    let focused = app.modes.is_empty();
+    let border_color = if app.passthrough {
+        t.warning
+    } else if focused {
+        t.border_focused
+    } else {
+        t.border
+    };
+
+    let mut block = Block::bordered()
+        .border_type(super::border_type(app.cfg.appearance.border_style))
+        .border_style(Style::new().fg(border_color));
+
+    if let Some(tab) = tab {
+        let icon = app
+            .cfg
+            .profile(&tab.profile)
+            .map(|p| p.icon.clone())
+            .unwrap_or_default();
+        let mut title = vec![Span::styled(
+            format!(" {icon} {} ", tab.title),
+            Style::new().fg(t.accent).bold(),
+        )];
+        let wt = tab.session.as_ref().map(|s| s.title()).unwrap_or_default();
+        if !wt.is_empty() && wt != tab.title {
+            title.push(Span::styled(format!("{wt} "), Style::new().fg(t.muted)));
+        }
+        block = block.title(Line::from(title));
+        let scroll = tab.session.as_ref().map(|s| s.scrollback()).unwrap_or(0);
+        let right = if scroll > 0 {
+            Some(Span::styled(
+                format!(" ↑ scrollback {scroll} · Esc to exit "),
+                Style::new().fg(t.info).bold(),
+            ))
+        } else if app.passthrough {
+            Some(Span::styled(" PASSTHROUGH ", Style::new().fg(t.warning).bold()))
+        } else {
+            None
+        };
+        if let Some(r) = right {
+            block = block.title(Line::from(r).alignment(Alignment::Right));
+        }
+    }
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let Some(tab) = tab else {
+        let text = vec![
+            Line::from(""),
+            Line::from(Span::styled("No tabs in this workspace", Style::new().fg(t.fg).bold())),
+            Line::from(""),
+            Line::from(vec![
+                Span::styled(
+                    app.keymap.hint(crate::action::Action::NewTab),
+                    Style::new().fg(t.accent).bold(),
+                ),
+                Span::styled(" new tab   ", Style::new().fg(t.muted)),
+                Span::styled(
+                    app.keymap.hint(crate::action::Action::WorkspaceManager),
+                    Style::new().fg(t.accent).bold(),
+                ),
+                Span::styled(" workspaces", Style::new().fg(t.muted)),
+            ]),
+        ];
+        let y = inner.y + inner.height / 3;
+        f.render_widget(
+            Paragraph::new(text).alignment(Alignment::Center),
+            Rect::new(inner.x, y, inner.width, 4.min(inner.height)),
+        );
+        return;
+    };
+
+    if let Some(err) = &tab.spawn_error {
+        let p = Paragraph::new(vec![
+            Line::from(Span::styled("Failed to start", Style::new().fg(t.error).bold())),
+            Line::from(Span::styled(err.clone(), Style::new().fg(t.fg))),
+            Line::from(""),
+            Line::from(Span::styled(
+                "Enter to retry · close the tab with ".to_string() + &app.keymap.hint(crate::action::Action::CloseTab),
+                Style::new().fg(t.muted),
+            )),
+        ])
+        .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true });
+        f.render_widget(
+            p,
+            Rect::new(inner.x, inner.y + inner.height / 3, inner.width, inner.height / 2),
+        );
+        return;
+    }
+
+    if let Some(session) = &tab.session {
+        let cursor = {
+            let parser = session.parser.lock().unwrap_or_else(|e| e.into_inner());
+            render_screen(f.buffer_mut(), inner, parser.screen(), t)
+        };
+        if focused {
+            if let Some(pos) = cursor {
+                f.set_cursor_position(pos);
+            }
+        }
+    }
+
+    if let AgentStatus::Exited(code) = tab.status {
+        let (txt, color) = if code == 0 {
+            (format!(" ◌ process exited (code {code}) "), t.muted)
+        } else {
+            (format!(" ✕ process exited (code {code}) "), t.error)
+        };
+        let line = Line::from(vec![
+            Span::styled(txt, Style::new().fg(t.bg).bg(color).bold()),
+            Span::styled(" Enter", Style::new().fg(t.accent).bg(t.surface).bold()),
+            Span::styled(" restart  ", Style::new().fg(t.muted).bg(t.surface)),
+            Span::styled(
+                app.keymap.hint(crate::action::Action::CloseTab),
+                Style::new().fg(t.accent).bg(t.surface).bold(),
+            ),
+            Span::styled(" close ", Style::new().fg(t.muted).bg(t.surface)),
+        ]);
+        if inner.height > 0 {
+            let r = Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1);
+            f.render_widget(Paragraph::new(line).alignment(Alignment::Center), r);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::num::NonZeroU16;
+
+    #[test]
+    fn renders_text_and_colors() {
+        let mut p = vt100::Parser::new(NonZeroU16::new(3).unwrap(), NonZeroU16::new(10).unwrap(), 0);
+        p.process(b"hi \x1b[31mred\x1b[0m\r\n\x1b[7mX");
+        let theme = crate::theme::builtin().remove(0);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 10, 3));
+        let area = buf.area;
+        let cur = render_screen(&mut buf, area, p.screen(), &theme);
+        assert_eq!(buf[(0, 0)].symbol(), "h");
+        assert_eq!(buf[(3, 0)].symbol(), "r");
+        assert_eq!(buf[(3, 0)].fg, Color::Indexed(1));
+        assert_eq!(buf[(0, 0)].fg, theme.fg);
+        // inverse swaps default colours
+        assert_eq!(buf[(0, 1)].bg, theme.fg);
+        assert_eq!(cur, Some((1, 1)));
+    }
+}

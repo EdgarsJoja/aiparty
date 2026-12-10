@@ -1,0 +1,108 @@
+//! Saved session: workspaces and their tabs (not the processes).
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::Workspace;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SavedState {
+    pub active_workspace: usize,
+    pub workspaces: Vec<SavedWorkspace>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SavedWorkspace {
+    pub name: String,
+    pub root_dir: PathBuf,
+    pub active_tab: usize,
+    #[serde(default)]
+    pub created_at: u64,
+    pub tabs: Vec<SavedTab>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SavedTab {
+    pub title: String,
+    #[serde(default)]
+    pub custom_title: bool,
+    pub profile: String,
+    pub cwd: PathBuf,
+}
+
+pub fn state_path() -> Option<PathBuf> {
+    crate::config::data_dir().map(|d| d.join("state.json"))
+}
+
+pub fn snapshot(workspaces: &[Workspace], active: usize) -> SavedState {
+    SavedState {
+        active_workspace: active,
+        workspaces: workspaces
+            .iter()
+            .map(|w| SavedWorkspace {
+                name: w.name.clone(),
+                root_dir: w.root_dir.clone(),
+                active_tab: w.active_tab,
+                created_at: w.created_at,
+                tabs: w
+                    .tabs
+                    .iter()
+                    .map(|t| SavedTab {
+                        title: t.title.clone(),
+                        custom_title: t.custom_title,
+                        profile: t.profile.clone(),
+                        cwd: t.cwd.clone(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+pub fn load() -> Option<SavedState> {
+    let text = std::fs::read_to_string(state_path()?).ok()?;
+    match serde_json::from_str(&text) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            tracing::warn!("ignoring unreadable state.json: {e}");
+            None
+        }
+    }
+}
+
+pub fn save(state: &SavedState) -> std::io::Result<()> {
+    let Some(path) = state_path() else { return Ok(()) };
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(
+        &tmp,
+        serde_json::to_string_pretty(state).map_err(std::io::Error::other)?,
+    )?;
+    std::fs::rename(tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Tab;
+
+    #[test]
+    fn snapshot_roundtrip() {
+        let mut w = Workspace::new("api", PathBuf::from("/src/api"));
+        let mut t = Tab::new(1, "claude", PathBuf::from("/src/api"));
+        t.title = "reviewer".into();
+        t.custom_title = true;
+        w.tabs.push(t);
+        w.tabs.push(Tab::new(2, "shell", PathBuf::from("/tmp")));
+        w.active_tab = 1;
+        let s = snapshot(&[w], 0);
+        let json = serde_json::to_string(&s).unwrap();
+        let back: SavedState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(back.workspaces[0].tabs[0].title, "reviewer");
+        assert_eq!(back.workspaces[0].active_tab, 1);
+    }
+}

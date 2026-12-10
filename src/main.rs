@@ -1,0 +1,104 @@
+#![allow(clippy::collapsible_if)]
+
+mod action;
+mod app;
+mod config;
+mod event;
+mod fuzzy;
+mod keymap;
+mod model;
+mod notify;
+mod persistence;
+mod pty;
+mod theme;
+mod ui;
+
+use std::io::{Write, stdout};
+use std::sync::Mutex;
+
+use clap::Parser;
+use color_eyre::eyre::Result;
+use ratatui::crossterm::{
+    event::{
+        DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+        PushKeyboardEnhancementFlags,
+    },
+    execute,
+    terminal::supports_keyboard_enhancement,
+};
+
+/// aiparty — a keyboard-driven TUI for running many CLI AI agents side by side.
+#[derive(Parser, Debug)]
+#[command(version, about)]
+pub struct Cli {
+    /// Open (or create) the workspace with this name on start.
+    #[arg(short, long)]
+    pub workspace: Option<String>,
+    /// Create a new workspace with this name (in the current directory) on start.
+    #[arg(long = "new")]
+    pub new_workspace: Option<String>,
+    /// Ignore the saved session and start fresh.
+    #[arg(long)]
+    pub no_restore: bool,
+}
+
+fn init_logging() {
+    let Some(dir) = config::state_dir() else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("aiparty.log"))
+    else {
+        return;
+    };
+    let _ = tracing_subscriber::fmt()
+        .with_writer(Mutex::new(file))
+        .with_ansi(false)
+        .try_init();
+}
+
+fn main() -> Result<()> {
+    color_eyre::install()?;
+    let cli = Cli::parse();
+    init_logging();
+
+    let (cfg, config_path) = config::load_or_create();
+    let state = if cli.no_restore || !cfg.general.restore_session {
+        None
+    } else {
+        persistence::load()
+    };
+
+    let mut terminal = ratatui::init();
+    let kitty = supports_keyboard_enhancement().unwrap_or(false);
+    let mut out = stdout();
+    let _ = execute!(out, EnableBracketedPaste);
+    if kitty {
+        let _ = execute!(
+            out,
+            PushKeyboardEnhancementFlags(
+                KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
+            )
+        );
+    }
+
+    // Make sure a panic leaves the terminal usable (ratatui::init restores raw
+    // mode / alt screen; we also pop the keyboard flags).
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let mut o = stdout();
+        let _ = execute!(o, PopKeyboardEnhancementFlags, DisableBracketedPaste);
+        prev_hook(info);
+    }));
+
+    let result = app::App::new(cfg, config_path, state, &cli, &terminal).and_then(|mut app| app.run(&mut terminal));
+
+    if kitty {
+        let _ = execute!(out, PopKeyboardEnhancementFlags);
+    }
+    let _ = execute!(out, DisableBracketedPaste);
+    let _ = out.flush();
+    ratatui::restore();
+    result
+}
