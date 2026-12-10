@@ -28,7 +28,12 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 impl Harness {
-    fn start(dir: &PathBuf, args: &[&str]) -> Harness {
+    fn start(dir: &std::path::Path, args: &[&str]) -> Harness {
+        Harness::start_in(dir, dir, args)
+    }
+
+    /// Like `start`, but launched from `cwd` (config/state still under `dir`).
+    fn start_in(dir: &std::path::Path, cwd: &std::path::Path, args: &[&str]) -> Harness {
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: ROWS,
@@ -39,7 +44,7 @@ impl Harness {
             .unwrap();
         let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_aiparty"));
         cmd.args(args);
-        cmd.cwd(dir);
+        cmd.cwd(cwd);
         cmd.env("XDG_CONFIG_HOME", dir.join("cfg"));
         cmd.env("XDG_DATA_HOME", dir.join("data"));
         cmd.env("XDG_STATE_HOME", dir.join("state"));
@@ -77,7 +82,7 @@ impl Harness {
             parser,
             writer,
             child,
-            dir: dir.clone(),
+            dir: dir.to_path_buf(),
         };
         h.wait_for("NORMAL", 10);
         h
@@ -364,6 +369,60 @@ fn agent_started_from_shell_is_detected() {
 }
 
 #[test]
+fn workspaces_start_lazily_and_launch_dir_picks_one() {
+    let dir = temp_dir("lazy");
+    let (a, b) = (dir.join("a"), dir.join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    std::fs::create_dir_all(dir.join("cfg/aiparty")).unwrap();
+    // A shell that leaves a marker in its directory when it starts.
+    std::fs::write(
+        dir.join("cfg/aiparty/config.toml"),
+        "[[profile]]\nname = \"marker\"\ncommand = \"/bin/sh\"\nargs = [\"-c\", \"touch started; exec /bin/sh\"]\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("data/aiparty")).unwrap();
+    let ws = |name: &str, d: &PathBuf| {
+        format!(
+            r#"{{"name":"{name}","root_dir":"{d}","active_tab":0,"tabs":[{{"title":"t-{name}","profile":"marker","cwd":"{d}"}}]}}"#,
+            d = d.display()
+        )
+    };
+    std::fs::write(
+        dir.join("data/aiparty/state.json"),
+        format!(
+            r#"{{"active_workspace":0,"workspaces":[{},{}]}}"#,
+            ws("alpha", &a),
+            ws("beta", &b)
+        ),
+    )
+    .unwrap();
+
+    // Launched in b: beta opens (not the saved alpha), and only its tab starts.
+    let h = Harness::start_in(&dir, &b, &[]);
+    h.wait_for(" beta ", 5);
+    h.wait_for("2/2", 3);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !b.join("started").exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(b.join("started").exists());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!a.join("started").exists(), "alpha started before it was opened");
+
+    // Opening alpha starts its tab.
+    h.send(b"\x1b[1;3A"); // Alt+Up
+    h.wait_for("1/2", 3);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !a.join("started").exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(a.join("started").exists(), "alpha did not start when opened");
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn tab_remembers_its_directory() {
     let dir = temp_dir("cwd");
     let h = Harness::start(&dir, &[]);
@@ -525,6 +584,40 @@ fn custom_agent_is_briefed_without_setup() {
         assert!(Instant::now() < deadline, "briefing not re-sent:\n{screen}");
         std::thread::sleep(Duration::from_millis(100));
     }
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn light_theme_themes_terminal_colours() {
+    let dir = temp_dir("light");
+    std::fs::create_dir_all(dir.join("cfg/aiparty")).unwrap();
+    std::fs::write(dir.join("cfg/aiparty/config.toml"), "theme = \"github-light\"\n").unwrap();
+    let h = Harness::start(&dir, &[]);
+    h.text("printf '\\033[37mWHITE-TEXT\\033[0m\\n'\r");
+    h.wait_for("│WHITE-TEXT", 5);
+    // Find the printed word (not the typed command) and check its colour.
+    let (fg, bg) = {
+        let p = h.parser.lock().unwrap();
+        let screen = p.screen();
+        let rows: Vec<String> = screen.rows(0, COLS).collect();
+        let row = rows
+            .iter()
+            .position(|r| r.trim_start_matches('│').starts_with("WHITE-TEXT"))
+            .unwrap() as u16;
+        let col = rows[row as usize].find("WHITE").unwrap() as u16;
+        let col = rows[row as usize][..col as usize].chars().count() as u16;
+        let cell = screen.cell(row, col).unwrap();
+        (cell.fgcolor(), cell.bgcolor())
+    };
+    // aiparty draws it with the theme's palette (RGB), on the theme's white background,
+    // instead of passing colour 7 through to the host terminal.
+    let lum = |c: vt100::Color| match c {
+        vt100::Color::Rgb(r, g, b) => (r as u32 + g as u32 + b as u32) / 3,
+        other => panic!("expected an RGB colour, got {other:?}"),
+    };
+    assert!(lum(bg) > 200, "background should be light: {bg:?}");
+    assert!(lum(fg) < 150, "\"white\" text should be a readable grey: {fg:?}");
     h.quit();
     let _ = std::fs::remove_dir_all(&dir);
 }

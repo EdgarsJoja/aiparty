@@ -799,7 +799,10 @@ pub fn render_confirm(f: &mut Frame, app: &App, s: &ConfirmState) {
         if focused {
             Span::styled(
                 format!(" {text} "),
-                Style::new().bg(if danger { t.error } else { t.accent }).fg(t.bg).bold(),
+                Style::new()
+                    .bg(if danger { t.error } else { t.accent })
+                    .fg(t.on(if danger { t.error } else { t.accent }))
+                    .bold(),
             )
         } else {
             Span::styled(format!(" {text} "), Style::new().fg(t.muted))

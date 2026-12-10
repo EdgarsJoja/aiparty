@@ -63,7 +63,7 @@ impl PaletteState {
         for th in &app.themes {
             let current = if th.name == app.theme.name { "current" } else { "" };
             entries.push(Entry {
-                label: format!("Theme: {}", th.name),
+                label: format!("Theme: {}{}", th.name, if th.is_light() { " (light)" } else { "" }),
                 hint: current.into(),
                 cmd: PaletteCmd::Theme(th.name.clone()),
             });

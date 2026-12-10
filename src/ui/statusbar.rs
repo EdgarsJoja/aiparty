@@ -30,16 +30,16 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
 
     let mut left = vec![Span::styled(
         format!(" {mode} "),
-        Style::new().bg(color).fg(t.bg).bold(),
+        Style::new().bg(color).fg(t.on(color)).bold(),
     )];
     if app.notifier.dnd {
-        left.push(Span::styled(" DND ", Style::new().bg(t.error).fg(t.bg).bold()));
+        left.push(Span::styled(" DND ", Style::new().bg(t.error).fg(t.on(t.error)).bold()));
     }
     let approve = app.ws().awaiting_approval();
     if approve > 0 {
         left.push(Span::styled(
             format!(" {approve} to approve "),
-            Style::new().bg(t.warning).fg(t.bg).bold(),
+            Style::new().bg(t.warning).fg(t.on(t.warning)).bold(),
         ));
     }
     if let Some(tab) = tab {

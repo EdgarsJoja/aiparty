@@ -87,6 +87,8 @@ pub struct Workspace {
     pub notes: BTreeMap<String, String>,
     /// Require approval for agent messages: None = use the global setting.
     pub approval: Option<bool>,
+    /// Tabs have been spawned. Restored workspaces start lazily, when first opened.
+    pub started: bool,
 }
 
 impl Workspace {
@@ -100,6 +102,7 @@ impl Workspace {
             messages: vec![],
             notes: BTreeMap::new(),
             approval: None,
+            started: true,
         }
     }
 

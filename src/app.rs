@@ -170,11 +170,12 @@ impl App {
                 ws.created_at = sw.created_at;
                 ws.notes = sw.notes;
                 ws.approval = sw.approval;
+                // Tabs start when the workspace is first opened (ensure_started).
+                ws.started = false;
                 for st in sw.tabs {
                     let mut tab = Tab::new(app.alloc_id(), &st.profile, st.cwd);
                     tab.title = st.title;
                     tab.custom_title = st.custom_title;
-                    app.start_session(&mut tab, &sw.name);
                     ws.tabs.push(tab);
                 }
                 ws.active_tab = sw.active_tab;
@@ -182,6 +183,11 @@ impl App {
                 app.workspaces.push(ws);
             }
             app.active_ws = state.active_workspace.min(app.workspaces.len().saturating_sub(1));
+            // Launched in a directory one of the tabs uses: open that workspace.
+            if let Some((wi, ti)) = pick_launch_workspace(&app.workspaces, app.active_ws, &app.launch_dir) {
+                app.active_ws = wi;
+                app.workspaces[wi].active_tab = ti;
+            }
         }
 
         if let Some(name) = &cli.new_workspace {
@@ -202,6 +208,7 @@ impl App {
             let dir = app.default_dir();
             app.create_workspace("default", dir, &[app.default_profile()]);
         }
+        app.ensure_started(app.active_ws);
         if let Some(t) = app.ws_mut().active_mut() {
             t.attention = false;
         }
@@ -292,7 +299,11 @@ impl App {
     pub fn config_changed(&mut self) {
         self.keymap = Keymap::new(&self.cfg.keys);
         if let Some(t) = self.themes.iter().find(|t| t.name == self.cfg.theme) {
-            self.theme = t.clone();
+            let was_light = self.theme.is_light();
+            if t.name != self.theme.name {
+                self.theme = t.clone();
+                self.note_light_dark_change(was_light);
+            }
         }
         self.rebuild_regex_cache();
         let old = self.pane;
@@ -327,6 +338,9 @@ impl App {
 
         // Let the tab reach us through the `aiparty` CLI.
         let mut env = BTreeMap::new();
+        // Lets programs (vim, less, agents) pick colours for a light or dark background.
+        let colorfgbg = if self.theme.is_light() { "0;15" } else { "15;0" };
+        env.insert("COLORFGBG".to_string(), colorfgbg.to_string());
         if let Some(sock) = &self.socket {
             env.insert(ipc::ENV_SOCKET.to_string(), sock.display().to_string());
             env.insert(ipc::ENV_TAB.to_string(), tab.id.to_string());
@@ -379,6 +393,21 @@ impl App {
                 tab.status = AgentStatus::Exited(-1);
             }
         }
+    }
+
+    /// Spawn the tabs of a restored workspace the first time it is opened.
+    pub fn ensure_started(&mut self, wi: usize) {
+        if self.workspaces.get(wi).is_none_or(|w| w.started) {
+            return;
+        }
+        self.workspaces[wi].started = true;
+        let name = self.workspaces[wi].name.clone();
+        let mut tabs = std::mem::take(&mut self.workspaces[wi].tabs);
+        for t in &mut tabs {
+            self.start_session(t, &name);
+        }
+        self.workspaces[wi].tabs = tabs;
+        self.dirty = true;
     }
 
     pub fn spawn_tab(&mut self, ws: usize, profile: &str, cwd: PathBuf) -> usize {
@@ -494,6 +523,8 @@ impl App {
         let mut last_tick = Instant::now();
 
         while !self.should_quit {
+            // Whatever made a workspace active, start its tabs now.
+            self.ensure_started(self.active_ws);
             if self.dirty && last_draw.elapsed() >= FRAME {
                 terminal.draw(|f| ui::render(f, self))?;
                 self.dirty = false;
@@ -1395,7 +1426,7 @@ impl App {
         let mut delivered: Vec<(String, String)> = vec![];
         let mut changed = false;
 
-        for ws in self.workspaces.iter_mut() {
+        for ws in self.workspaces.iter_mut().filter(|w| w.started) {
             for tab in ws.tabs.iter_mut() {
                 if tab.pending_enter_at.is_some_and(|t| now >= t) {
                     if let Some(s) = &tab.session {
@@ -1669,13 +1700,67 @@ impl App {
             self.config_changed();
         }
     }
+
+    /// After a theme change: running programs detected light/dark when they
+    /// started, so suggest restarting them if that side changed.
+    fn note_light_dark_change(&mut self, was_light: bool) {
+        if self.theme.is_light() != was_light && self.workspaces.iter().any(|w| w.running_count() > 0) {
+            let side = if self.theme.is_light() { "light" } else { "dark" };
+            self.notifier.toast(
+                &format!("Switched to a {side} theme"),
+                "Restart running agents so they adapt their own colours",
+                Level::Info,
+            );
+        }
+    }
 }
 
 /// The briefing for a profile: the CLI version, or blocks for sandboxed agents.
+/// The workspace (and tab in it) to open when launched in `dir`: one with a tab
+/// in that directory, unless the saved active workspace already has one.
+fn pick_launch_workspace(workspaces: &[Workspace], saved: usize, dir: &std::path::Path) -> Option<(usize, usize)> {
+    let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let dir = canon(dir);
+    let tab_in = |w: &Workspace| w.tabs.iter().position(|t| canon(&t.cwd) == dir);
+    if workspaces.get(saved).and_then(tab_in).is_some() {
+        return None;
+    }
+    workspaces
+        .iter()
+        .enumerate()
+        .find_map(|(wi, w)| tab_in(w).map(|ti| (wi, ti)))
+}
+
 fn briefing_for(p: &crate::config::AgentProfile, ws: &str, title: &str) -> String {
     if p.sandboxed {
         messaging::briefing_bridge(ws, title)
     } else {
         messaging::briefing(ws, title)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ws(dirs: &[&str]) -> Workspace {
+        let mut w = Workspace::new("w", PathBuf::from("/nonexistent"));
+        for (i, d) in dirs.iter().enumerate() {
+            w.tabs.push(Tab::new(i as u64, "shell", PathBuf::from(d)));
+        }
+        w
+    }
+
+    #[test]
+    fn launch_dir_picks_workspace() {
+        let all = [ws(&["/no/a"]), ws(&["/no/x", "/no/b"]), ws(&["/no/b"])];
+        let p = std::path::Path::new;
+        // no match: keep the saved one
+        assert_eq!(pick_launch_workspace(&all, 0, p("/no/zzz")), None);
+        // saved one matches: keep it
+        assert_eq!(pick_launch_workspace(&all, 2, p("/no/b")), None);
+        // another matches: first match, and its tab
+        assert_eq!(pick_launch_workspace(&all, 0, p("/no/b")), Some((1, 1)));
+        assert_eq!(pick_launch_workspace(&[], 0, p("/no/b")), None);
     }
 }

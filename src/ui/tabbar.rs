@@ -106,7 +106,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
     spans.push(Span::styled(
         right_label,
         if other_attention {
-            Style::new().fg(t.bg).bg(t.warning).bold()
+            Style::new().fg(t.on(t.warning)).bg(t.warning).bold()
         } else {
             Style::new().fg(t.muted)
         },

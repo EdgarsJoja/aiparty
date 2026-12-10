@@ -237,7 +237,12 @@ pub fn render(f: &mut Frame, app: &App, s: &ManagerState) {
         let mut lines = vec![
             Line::from(Span::styled(w.name.clone(), Style::new().fg(t.fg).bold())),
             Line::from(Span::styled(
-                format!("{} · created {}", tildify(&w.root_dir), ago(w.created_at)),
+                format!(
+                    "{} · created {}{}",
+                    tildify(&w.root_dir),
+                    ago(w.created_at),
+                    if w.started { "" } else { " · not started" }
+                ),
                 Style::new().fg(t.muted),
             )),
             Line::from(""),

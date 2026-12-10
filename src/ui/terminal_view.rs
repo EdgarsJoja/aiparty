@@ -11,9 +11,12 @@ use crate::app::App;
 use crate::pty::AgentStatus;
 use crate::theme::Theme;
 
-fn map_color(c: vt100::Color, default: Color) -> Color {
+/// Terminal colours 0–15 come from the theme, so output stays readable on
+/// light themes; 16–255 are absolute (colour cube, grey ramp).
+fn map_color(c: vt100::Color, default: Color, ansi: &[Color; 16]) -> Color {
     match c {
         vt100::Color::Default => default,
+        vt100::Color::Idx(i) if i < 16 => ansi[i as usize],
         vt100::Color::Idx(i) => Color::Indexed(i),
         vt100::Color::Rgb(r, g, b) => Color::Rgb(r, g, b),
     }
@@ -30,8 +33,8 @@ pub fn render_screen(buf: &mut Buffer, area: Rect, screen: &vt100::Screen, theme
             if cell.is_wide_continuation() {
                 continue;
             }
-            let mut fg = map_color(cell.fgcolor(), theme.fg);
-            let mut bg = map_color(cell.bgcolor(), theme.bg);
+            let mut fg = map_color(cell.fgcolor(), theme.fg, &theme.ansi);
+            let mut bg = map_color(cell.bgcolor(), theme.bg, &theme.ansi);
             if cell.inverse() {
                 std::mem::swap(&mut fg, &mut bg);
             }
@@ -176,7 +179,7 @@ pub fn render_pane(f: &mut Frame, app: &App, area: Rect) {
             (format!(" ✕ process exited (code {code}) "), t.error)
         };
         let line = Line::from(vec![
-            Span::styled(txt, Style::new().fg(t.bg).bg(color).bold()),
+            Span::styled(txt, Style::new().fg(t.on(color)).bg(color).bold()),
             Span::styled(" Enter", Style::new().fg(t.accent).bg(t.surface).bold()),
             Span::styled(" restart  ", Style::new().fg(t.muted).bg(t.surface)),
             Span::styled(
@@ -200,17 +203,25 @@ mod tests {
     #[test]
     fn renders_text_and_colors() {
         let mut p = vt100::Parser::new(NonZeroU16::new(3).unwrap(), NonZeroU16::new(10).unwrap(), 0);
-        p.process(b"hi \x1b[31mred\x1b[0m\r\n\x1b[7mX");
+        p.process(b"hi \x1b[31mred\x1b[38;5;200mZ\x1b[0m\r\n\x1b[7mX");
         let theme = crate::theme::builtin().remove(0);
         let mut buf = Buffer::empty(Rect::new(0, 0, 10, 3));
         let area = buf.area;
         let cur = render_screen(&mut buf, area, p.screen(), &theme);
         assert_eq!(buf[(0, 0)].symbol(), "h");
         assert_eq!(buf[(3, 0)].symbol(), "r");
-        assert_eq!(buf[(3, 0)].fg, Color::Indexed(1));
+        // colours 0-15 come from the theme palette; 16-255 stay indexed
+        assert_eq!(buf[(3, 0)].fg, theme.ansi[1]);
+        assert_eq!(buf[(6, 0)].fg, Color::Indexed(200));
         assert_eq!(buf[(0, 0)].fg, theme.fg);
         // inverse swaps default colours
         assert_eq!(buf[(0, 1)].bg, theme.fg);
         assert_eq!(cur, Some((1, 1)));
+        // a light theme maps "white" to a readable grey, not the host's white
+        let light = crate::theme::builtin()
+            .into_iter()
+            .find(|t| t.name == "github-light")
+            .unwrap();
+        assert!(crate::theme::contrast(light.ansi[7], light.bg) >= 3.0);
     }
 }

@@ -162,12 +162,22 @@ idle_patterns = ['Do you want to|\(y/n\)']
 notify = true
 ```
 
-**Themes:** catppuccin-mocha/macchiato/frappe/latte, tokyo-night, gruvbox-dark, nord, dracula. Add your own in
-`~/.config/aiparty/themes/<name>.toml`:
+**Themes** (24): dark: catppuccin-mocha/macchiato/frappe, tokyo-night, tokyo-night-storm, gruvbox-dark, nord,
+dracula, one-dark, solarized-dark, rose-pine, rose-pine-moon, kanagawa, everforest-dark, monokai, github-dark; light:
+catppuccin-latte, solarized-light, github-light, gruvbox-light, rose-pine-dawn, one-light, tokyo-night-day,
+everforest-light. Each theme also sets the 16 terminal colours used for tab output, so text from shells and agents
+stays readable on light themes (Settings → Appearance shows them). Running programs pick their own light/dark colours
+when they start (aiparty answers their background query and sets `COLORFGBG`), so restart agents after switching
+between light and dark.
+
+Add your own in `~/.config/aiparty/themes/<name>.toml` (aiparty raises the contrast of any colour that would be hard
+to read):
 
 ```toml
-base = "nord"
+base = "github-light"
 accent = "#ff8800"
+# optional: the 16 terminal colours (black, red, green, yellow, blue, magenta, cyan, white, then the bright ones)
+# ansi = ["#24292f", "#cf222e", …]
 ```
 
 Session state lives in `~/.local/share/aiparty/state.json` and logs in `~/.local/state/aiparty/aiparty.log`.

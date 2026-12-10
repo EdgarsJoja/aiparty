@@ -163,7 +163,11 @@ fn item_value(app: &App, item: Item) -> Value {
         OnCrash => Value::Toggle(n.on_crash),
         NotifyVisible => Value::Toggle(n.notify_visible_tab),
         Cooldown => Value::Choice(format!("{}s", n.cooldown_secs)),
-        Theme => Value::Choice(c.theme.clone()),
+        Theme => Value::Choice(if app.theme.is_light() {
+            format!("{} (light)", c.theme)
+        } else {
+            c.theme.clone()
+        }),
         Border => Value::Choice(c.appearance.border_style.name().into()),
         AsciiIcons => Value::Toggle(c.appearance.ascii_icons),
         StatusBar => Value::Toggle(c.appearance.show_status_bar),
@@ -573,7 +577,7 @@ pub fn render(f: &mut Frame, app: &App, s: &SettingsState) {
     }
 
     // Theme preview strip in Appearance.
-    if s.category == 3 && opt_inner.height > list.len() as u16 + 4 {
+    if s.category == 3 && opt_inner.height > list.len() as u16 + 7 {
         let y = opt_inner.y + list.len() as u16 + 2;
         let swatch = |name: &str, c| {
             vec![
@@ -595,12 +599,27 @@ pub fn render(f: &mut Frame, app: &App, s: &SettingsState) {
             Paragraph::new(Line::from(spans)),
             Rect::new(opt_inner.x, y, opt_inner.width, 1),
         );
+        // The terminal palette used for tab output: normal row, then bright row.
+        for (row, range) in [(1u16, 0..8), (2, 8..16)] {
+            let mut spans = vec![Span::styled(
+                if row == 1 { " Terminal:" } else { "          " },
+                Style::new().fg(t.fg).bold(),
+            )];
+            for i in range {
+                spans.push(Span::styled(format!("  {i:>2}"), Style::new().fg(t.muted)));
+                spans.push(Span::styled(" ██", Style::new().fg(t.ansi[i])));
+            }
+            f.render_widget(
+                Paragraph::new(Line::from(spans)),
+                Rect::new(opt_inner.x, y + 1 + row, opt_inner.width, 1),
+            );
+        }
         f.render_widget(
             Paragraph::new(Span::styled(
                 " Tip: drop custom themes into ~/.config/aiparty/themes/*.toml",
                 Style::new().fg(t.muted).italic(),
             )),
-            Rect::new(opt_inner.x, y + 2, opt_inner.width, 1),
+            Rect::new(opt_inner.x, y + 5, opt_inner.width, 1),
         );
     }
 
