@@ -14,5 +14,6 @@ uninstall:
 
 # Regenerate docs/screenshots/*.png (needs python3 with Pillow and DejaVu fonts).
 screenshots:
+	rm -rf target/screenshots
 	cargo test --test e2e screenshots -- --ignored
 	python3 scripts/render_screenshots.py

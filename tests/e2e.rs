@@ -838,7 +838,7 @@ fn edit_workspace_with_folder_picker() {
     h.send(b"\x15"); // Ctrl+U clears the name
     h.text("renamed");
 
-    // Down twice -> [ Browse… ], Enter opens the picker at the current root.
+    // Down twice -> Browse…, Enter opens the picker at the current root.
     h.send(DOWN);
     h.send(DOWN);
     h.send(ENTER);

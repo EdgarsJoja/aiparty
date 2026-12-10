@@ -90,11 +90,7 @@ pub fn render(f: &mut Frame, app: &App, s: &HelpState) {
     lines.push(row(app, "/".into(), "Filter".into()));
     lines.push(Line::from(""));
     lines.push(section(app, "Folder fields & folder picker"));
-    lines.push(row(
-        app,
-        "Ctrl+O or [ Browse… ]".into(),
-        "Open the folder picker".into(),
-    ));
+    lines.push(row(app, "Ctrl+O or Browse…".into(), "Open the folder picker".into()));
     lines.push(row(app, "Tab (in the field)".into(), "Complete a typed path".into()));
     lines.push(row(
         app,

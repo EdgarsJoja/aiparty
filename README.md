@@ -19,8 +19,8 @@ make uninstall                       # remove (same PREFIX as install)
 ```sh
 aiparty                  # restore last session (or start a "default" workspace)
 aiparty -w api           # open/create workspace "api"
-aiparty --new x          # create workspace "x" in the current directory
-aiparty --no-restore
+aiparty --new x          # create workspace "x" in the current directory (renamed if "x" exists)
+aiparty --no-restore     # start fresh (the saved session is replaced on quit)
 ```
 
 ## Screenshots
@@ -31,7 +31,8 @@ its status and how long it has been working. Tab jumps to the next agent that ne
 ![Overview](docs/screenshots/overview.png)
 
 **Workspaces** (Alt+M): every project gets its own set of tabs, with a live preview. A restored workspace starts its
-agents the first time you open it, and launching aiparty in a project folder opens that project's workspace.
+agents the first time you open it, and launching aiparty in a folder where one of your tabs works opens that tab's
+workspace.
 
 ![Workspace manager](docs/screenshots/workspaces.png)
 
@@ -66,7 +67,7 @@ The screenshots come from a scripted session of the real binary (`make screensho
 | Alt+↑ / Alt+↓ | previous / next workspace |
 | Alt+T / Alt+W / Alt+R | new / close / rename tab |
 | Alt+M | workspace manager (`n` new, `e` edit name + root folder, `d` delete, `/` filter) |
-| Alt+O | overview: live thumbnails of every tab (Enter opens, Tab jumps to the next tab needing you, `z` zoom, `x` message, `w` this workspace / all, `s` sort by urgency, `/` filter) |
+| Alt+O | overview: live thumbnails of every tab (Enter opens, Tab / Shift+Tab jump to the next / previous tab needing you, `z` zoom, `x` message, `r` restart, `d` close, `w` this workspace / all, `s` sort by urgency, `/` filter) |
 | Alt+P | command palette (actions, workspaces, tabs, themes) |
 | Alt+N | jump to the next tab that needs input |
 | Alt+B | message board (messages between tabs, approvals, shared notes) |
@@ -76,8 +77,11 @@ The screenshots come from a scripted session of the real binary (`make screensho
 | Alt+D | do-not-disturb |
 | Alt+PgUp / PgDn | scrollback (Esc to leave) |
 | Alt+Esc or Alt+I | passthrough mode (every key goes to the agent) |
-| Alt+? | help |
+| Alt+? (or Alt+/) | help |
 | Alt+Q | quit (session is saved) |
+
+An exited tab restarts when you press Enter in it. *Restart tab*, *New workspace*, *Edit workspace* and *Brief this
+agent* have no default key; run them from the palette or bind them in Settings → Keybindings.
 
 If Alt doesn't work on macOS, enable "Option sends Esc+" in your terminal. The kitty keyboard protocol is used when
 the terminal supports it.
@@ -88,7 +92,7 @@ Each tab remembers the folder you `cd` into: restarting the tab, restoring the s
 use it (on Linux this works with any shell; elsewhere the shell needs to report its folder with OSC 7).
 
 Every folder field (workspace root, new-tab working directory) can be typed by hand (Tab completes) or picked
-interactively: press **Ctrl+O** or the **[ Browse… ]** button. In the picker, Enter/→ opens a folder, ←/Backspace goes
+interactively: press **Ctrl+O** or the **Browse…** button. In the picker, Enter/→ opens a folder, ←/Backspace goes
 up, typing filters (start with `.` to see hidden folders), and typing a path starting with `/` or `~` jumps there.
 Choose **✓ Use this folder** to confirm. Workspaces are edited from the manager with `e`; when the root changes, tabs
 that used the old root can follow it (effective when they restart).
@@ -105,9 +109,13 @@ aiparty send 2,3 "…"  /  aiparty send --all "…"  /  git diff | aiparty send 
 aiparty read web --lines 40        # end of another tab's screen
 aiparty note set schema "users.id is a uuid now"   # notes shared by the workspace (saved)
 aiparty note get schema  /  aiparty note list  /  aiparty note rm schema
-aiparty wait api                   # block until that tab is idle
-aiparty messages                   # recent messages
+aiparty wait api                   # block until that tab is idle, needs input or exits (--timeout, default 600 s)
+aiparty messages                   # recent messages (--last N)
+aiparty whoami                     # this tab and workspace
 ```
+
+Also: `aiparty tabs --json`, `aiparty send --no-enter …` (type it without pressing Enter) and `aiparty note set key -`
+(value from stdin).
 
 A message is **typed into the target tab once it is idle** (no output, no approval prompt, and you haven't typed in it
 for 2 s). Agents see it as `[aiparty] Message from tab "api" (claude, ~/src/api) — reply with: aiparty send "api" …`.
@@ -126,9 +134,10 @@ tab goes back to being a shell. You can turn this off with *Detect agents starte
 Messaging). Linux only for now.
 
 **Approval.** Turn on *Require my approval for messages* (Settings → Messaging) to hold agent-sent messages until you
-approve them in the message board (Alt+B, `a` approve, `A` approve all, `x` reject). Each workspace can override this
-(manager → `e` → *Approve agent messages*: as in Settings / always / never). Messages you send yourself (Alt+X) are
-never held. Tabs with pending messages show `✉N` in the tab bar, and the status bar shows `N to approve`.
+approve them in the message board (Alt+B, `a` approve, `A` approve all, `x` reject, `c` write a message). Each
+workspace can override this (manager → `e` → *Approve agent messages*: as in Settings / always / never). Messages you
+send yourself (Alt+X) are never held. Tabs with pending messages show `✉N` in the tab bar, and the status bar shows
+`N to approve`.
 
 Everything goes through a private Unix socket (`$XDG_RUNTIME_DIR/aiparty/<pid>.sock`, mode 0600); a tab can only
 see and message tabs of its own workspace.
@@ -149,11 +158,14 @@ please regenerate the API client
 [[/aiparty]]
 
 [[aiparty tabs]]   [[aiparty read web 40]]   [[aiparty note get spec]]   [[aiparty note list]]   [[aiparty messages]]
-[[aiparty note set spec]] … [[/aiparty]]     [[aiparty send all]] … [[/aiparty]]
+[[aiparty whoami]]  [[aiparty note rm spec]]   [[aiparty note set spec]] … [[/aiparty]]
+[[aiparty send all]] … [[/aiparty]]     [[aiparty send 2,3]] … [[/aiparty]]
 ```
 
-Each block runs once. Answers to queries (`tabs`, `read`, `note get`…) and errors are typed back into the agent as a
-message starting with `[aiparty] Result of …`. Messages *to* the agent tell it to reply with a block. Approval and
+Each block runs once. Answers to queries (`tabs`, `read`, `note get`…) are typed back into the agent as a message
+starting with `[aiparty] Result of …`, and errors as `[aiparty] Error in …`. A block that only sends gets no answer.
+Messages *to* a sandboxed agent tell it to reply with a block; other agents are told to use `aiparty send`, with the
+block as a fallback. Approval and
 workspace scoping work exactly as they do for the CLI. Nothing inside the container needs to change.
 
 If you *can* change the container, the full CLI also works there: mount `$AIPARTY_SOCKET` at the same path, pass
@@ -165,7 +177,9 @@ build a static one with `--target x86_64-unknown-linux-musl`.
 aiparty watches every tab and notifies you when an agent **needs input** (an approval prompt matching the profile's
 regex, or the agent rings the bell), **finishes** a long run, or **crashes**. Channels: desktop notification, terminal
 bell + OSC 9/777, in-app toast, plus a badge on the tab and the workspace. There's a cooldown per tab, and DND
-(Alt+D) silences everything except badges. All of this can be toggled in **Settings → Notifications**.
+(Alt+D) silences everything except badges. By default the tab you are looking at doesn't notify, and "finished" means
+it worked for at least 30 s. All of this can be toggled in **Settings → Notifications**, and each agent profile can
+opt out with `notify = false`.
 
 ## Config
 
@@ -189,6 +203,11 @@ icon = "✻"
 idle_patterns = ['Do you want to|\(y/n\)']
 notify = true
 ```
+
+Other tables are `[general]` (default shell and folder, session restore, scrollback), `[appearance]` (border style,
+ASCII icons, status bar) and `[messaging]`; profiles also take `args`, `env`, `briefing`, `briefing_args`,
+`message_header` and `sandboxed`. Everything is editable in the Settings screen (Alt+S), which is the easiest way to
+discover the options.
 
 **Themes** (24): dark: catppuccin-mocha/macchiato/frappe, tokyo-night, tokyo-night-storm, gruvbox-dark, nord,
 dracula, one-dark, solarized-dark, rose-pine, rose-pine-moon, kanagawa, everforest-dark, monokai, github-dark; light:
@@ -219,6 +238,8 @@ cargo test --test e2e dump_screens -- --ignored --nocapture   # print every scre
 cargo clippy --all-targets -- -D warnings
 ```
 
-Code layout: `app.rs` (state + event loop), `action.rs` / `keymap.rs` (all input goes through `Action`), `pty/`
-(PTY sessions, status heuristics), `notify.rs`, `theme.rs`, `config.rs`, `persistence.rs`, `ui/` (one file per
-view). See [PLAN.md](PLAN.md) for the design and the roadmap.
+Code layout: `app.rs` (state + event loop), `action.rs` / `keymap.rs` (all input goes through `Action`), `model.rs`
+(workspaces, tabs), `pty/` (PTY sessions, status heuristics), `cli.rs` / `ipc.rs` / `messaging.rs` (the `aiparty`
+CLI, its socket server, the message queue and notes), `notify.rs`, `theme.rs`, `config.rs`, `persistence.rs`, `ui/`
+(one file per view, including `overview.rs`; `dialogs.rs` holds the dialogs). See [PLAN.md](PLAN.md) for the design
+and the roadmap.

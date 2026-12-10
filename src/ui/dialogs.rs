@@ -72,7 +72,7 @@ fn open_picker(value: &str) -> ModeResult {
     ModeResult::Push(Mode::DirPicker(DirPickerState::new(value)))
 }
 
-/// The "[ Browse… ]" button shown under a directory field.
+/// The "Browse…" button shown under a directory field.
 fn browse_button(f: &mut Frame, app: &App, area: Rect, focused: bool) {
     let t = &app.theme;
     let (marker, style) = if focused {

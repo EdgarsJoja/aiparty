@@ -1722,7 +1722,6 @@ impl App {
     }
 }
 
-/// The briefing for a profile: the CLI version, or blocks for sandboxed agents.
 /// The workspace (and tab in it) to open when launched in `dir`: one with a tab
 /// in that directory, unless the saved active workspace already has one.
 fn pick_launch_workspace(workspaces: &[Workspace], saved: usize, dir: &std::path::Path) -> Option<(usize, usize)> {
@@ -1738,6 +1737,7 @@ fn pick_launch_workspace(workspaces: &[Workspace], saved: usize, dir: &std::path
         .find_map(|(wi, w)| tab_in(w).map(|ti| (wi, ti)))
 }
 
+/// The briefing for a profile: the CLI version, or blocks for sandboxed agents.
 fn briefing_for(p: &crate::config::AgentProfile, ws: &str, title: &str) -> String {
     if p.sandboxed {
         messaging::briefing_bridge(ws, title)
