@@ -3,13 +3,7 @@
 A keyboard-driven terminal UI for running many CLI AI agents (Claude Code, Codex, Gemini, Aider, shells) side by side.
 Each **tab** is a real terminal (PTY) and tabs are grouped into **workspaces**.
 
-```
- ◆ backend-api    1 ● claude   2 ⠙ codex   3 ! aider                                      1/3
-╭ ✻ claude ───────────────────────────────────────────────────────────────────────────────╮
-│ …agent output…                                                                          │
-╰─────────────────────────────────────────────────────────────────────────────────────────╯
- NORMAL  ~/src/backend │ claude      Alt+←/→ tabs  Alt+T new  Alt+M workspaces  Alt+P palette
-```
+![aiparty: four agents in one workspace, one working, one waiting for approval](docs/screenshots/main.png)
 
 ## Install
 
@@ -28,6 +22,34 @@ aiparty -w api           # open/create workspace "api"
 aiparty --new x          # create workspace "x" in the current directory
 aiparty --no-restore
 ```
+
+## Screenshots
+
+**Workspaces** (Alt+M): every project gets its own set of tabs, with a live preview. A restored workspace starts its
+agents the first time you open it, and launching aiparty in a project folder opens that project's workspace.
+
+![Workspace manager](docs/screenshots/workspaces.png)
+
+**Tabs talking to each other**: `aiparty send`, `aiparty note` and `aiparty tabs` work from any tab, and messages
+are delivered once the target is idle.
+
+![aiparty CLI inside a tab](docs/screenshots/cli.png)
+
+**Message board** (Alt+B): queued and delivered messages, approvals and shared notes.
+
+![Message board](docs/screenshots/messages.png)
+
+**Command palette** (Alt+P) and the **New tab** dialog (Alt+T):
+
+![Command palette](docs/screenshots/palette.png)
+
+![New tab dialog](docs/screenshots/new-tab.png)
+
+**Themes**: two dozen built-in light and dark themes, which also recolour the agents' own output.
+
+![Light theme](docs/screenshots/light.png)
+
+The screenshots come from a scripted session of the real binary (`make screenshots`).
 
 ## Keys (all configurable)
 

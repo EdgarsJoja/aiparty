@@ -1,7 +1,7 @@
 PREFIX ?= $(HOME)/.local
 BIN    := target/release/aiparty
 
-.PHONY: build install uninstall
+.PHONY: build install uninstall screenshots
 
 build:
 	cargo build --release --locked
@@ -11,3 +11,8 @@ install: build
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/aiparty
+
+# Regenerate docs/screenshots/*.png (needs python3 with Pillow and DejaVu fonts).
+screenshots:
+	cargo test --test e2e screenshots -- --ignored
+	python3 scripts/render_screenshots.py

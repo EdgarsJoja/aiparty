@@ -34,6 +34,11 @@ impl Harness {
 
     /// Like `start`, but launched from `cwd` (config/state still under `dir`).
     fn start_in(dir: &std::path::Path, cwd: &std::path::Path, args: &[&str]) -> Harness {
+        Harness::start_with(dir, cwd, args, &[])
+    }
+
+    /// Like `start_in`, with extra environment variables.
+    fn start_with(dir: &std::path::Path, cwd: &std::path::Path, args: &[&str], env: &[(&str, &str)]) -> Harness {
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: ROWS,
@@ -50,6 +55,9 @@ impl Harness {
         cmd.env("XDG_STATE_HOME", dir.join("state"));
         cmd.env("SHELL", "/bin/sh");
         cmd.env("TERM", "xterm-256color");
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
         let child = pair.slave.spawn_command(cmd).unwrap();
         drop(pair.slave);
         let parser = Arc::new(Mutex::new(vt100::Parser::new(
@@ -124,6 +132,39 @@ impl Harness {
             std::thread::sleep(Duration::from_millis(50));
         }
         panic!("{needle:?} still on screen:\n{}", self.screen());
+    }
+
+    /// Save the screen, cell by cell, as JSON (rendered to PNG by scripts/render_screenshots.py).
+    fn dump_cells(&self, path: &std::path::Path) {
+        let parser = self.parser.lock().unwrap();
+        let screen = parser.screen();
+        let color = |c: vt100::Color| match c {
+            vt100::Color::Default => serde_json::Value::Null,
+            vt100::Color::Idx(i) => serde_json::json!(i),
+            vt100::Color::Rgb(r, g, b) => serde_json::json!(format!("#{r:02x}{g:02x}{b:02x}")),
+        };
+        let rows: Vec<Vec<serde_json::Value>> = (0..ROWS)
+            .map(|r| {
+                (0..COLS)
+                    .map(|c| match screen.cell(r, c) {
+                        Some(cell) => serde_json::json!({
+                            "ch": if cell.is_wide_continuation() { "" } else { cell.contents() },
+                            "wide": cell.is_wide(),
+                            "fg": color(cell.fgcolor()),
+                            "bg": color(cell.bgcolor()),
+                            "bold": cell.bold(),
+                            "italic": cell.italic(),
+                            "underline": cell.underline(),
+                            "inverse": cell.inverse(),
+                        }),
+                        None => serde_json::json!({"ch": " "}),
+                    })
+                    .collect()
+            })
+            .collect();
+        let doc = serde_json::json!({ "rows": ROWS, "cols": COLS, "cells": rows });
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_string(&doc).unwrap()).unwrap();
     }
 
     fn config(&self) -> String {
@@ -797,6 +838,220 @@ fn edit_workspace_with_folder_picker() {
     assert_eq!(state.matches(&format!("\"{root}\"")).count(), 2, "{state}");
     // the tab opened via the typed path lives in a/
     assert!(state.contains(&format!("\"{}/a\"", dir.display())), "{state}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A stand-in agent for the screenshots: prints a canned, coloured transcript.
+const DEMO_AGENT: &str = r#"#!/bin/sh
+b=$(printf '\033[1m'); d=$(printf '\033[2m'); r=$(printf '\033[0m')
+g=$(printf '\033[32m'); red=$(printf '\033[31m'); c=$(printf '\033[36m'); y=$(printf '\033[33m'); m=$(printf '\033[35m')
+say() { printf '%s\n' "$*"; }
+case "$1" in
+work)
+  say "${m}${b}✦ coder${r} ${d}· demo agent${r}"
+  say ""
+  say "${b}> add pagination to GET /users${r}"
+  say ""
+  say "${c}●${r} Read ${b}src/routes/users.rs${r} ${d}(182 lines)${r}"
+  say "${c}●${r} Read ${b}src/db/queries.rs${r} ${d}(240 lines)${r}"
+  say "${c}●${r} Edit ${b}src/routes/users.rs${r}  ${g}+38${r} ${red}-7${r}"
+  say "    ${d}│${r} ${g}+ pub struct Page { pub cursor: Option<Uuid>, pub limit: u32 }${r}"
+  say "    ${d}│${r} ${g}+ let limit = page.limit.clamp(1, 100);${r}"
+  say "    ${d}│${r} ${red}- let rows = sqlx::query_as!(User, \"SELECT * FROM users\")${r}"
+  say "    ${d}│${r} ${g}+ let rows = queries::users_after(&db, page.cursor, limit).await?;${r}"
+  say "${c}●${r} Edit ${b}src/db/queries.rs${r}  ${g}+21${r}"
+  say "${c}●${r} Run ${b}cargo test users::${r}"
+  say "    ${g}test users::lists_first_page ... ok${r}"
+  say "    ${g}test users::follows_cursor ... ok${r}"
+  say "    ${g}test users::clamps_limit ... ok${r}"
+  say "    ${red}test users::rejects_bad_cursor ... FAILED${r}"
+  say ""
+  say "${y}●${r} One test fails: a malformed cursor returns 500 instead of 400. Fixing the error mapping…"
+  say ""
+  i=0
+  while :; do
+    for s in ⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏; do
+      printf '\r%s %s' "${m}${s}${r}" "${d}Working… $((i / 10))s · esc to interrupt${r}"
+      i=$((i + 1)); sleep 0.1
+    done
+  done ;;
+ask)
+  say "${m}${b}✦ reviewer${r} ${d}· demo agent${r}"
+  say ""
+  say "${b}> review the auth middleware change${r}"
+  say ""
+  say "${c}●${r} Read ${b}src/middleware/auth.rs${r}"
+  say "${c}●${r} The token expiry is compared in local time. Proposed fix:"
+  say ""
+  say "  ${d}src/middleware/auth.rs${r}"
+  say "  ${red}- if claims.exp < Local::now().timestamp() {${r}"
+  say "  ${g}+ if claims.exp < Utc::now().timestamp() {${r}"
+  say ""
+  printf '%s' "${y}?${r} Apply this edit? (y/N) "
+  read -r _ ; exec sh ;;
+*)
+  say "${m}${b}✦ planner${r} ${d}· demo agent${r}"
+  say ""
+  say "${b}> plan the v2 users API${r}"
+  say ""
+  say "${c}●${r} Plan written to ${b}PLAN.md${r}:"
+  say "   1. cursor pagination for GET /users        ${d}→ coder${r}"
+  say "   2. switch user ids to uuid (migration)      ${d}→ coder${r}"
+  say "   3. review auth middleware                   ${d}→ reviewer${r}"
+  say "   4. update the OpenAPI spec                  ${d}→ docs workspace${r}"
+  say ""
+  say "${g}✓${r} Sent tasks 1–3 to the other tabs with ${b}aiparty send${r}."
+  say ""
+  stty -echo
+  while :; do
+    printf '%s' "${b}>${r} "
+    IFS= read -r line || exit 0
+    case "$line" in
+      "[aiparty] Message from"*)
+        from=${line#"[aiparty] Message from "}; from=${from%% (*}
+        printf '\r%s\n' "${c}✉${r} ${d}message from${r} ${b}${from}${r}" ;;
+      "") printf '\r' ;;
+      *) printf '\r  %s\n\n%s\n\n' "$line" "${g}●${r} Noted: step 2 is done, moving on to step 4." ;;
+    esac
+  done ;;
+esac
+"#;
+
+fn write_demo(dir: &std::path::Path, theme: &str) -> PathBuf {
+    let home = dir.join("home");
+    for p in ["backend-api", "web-app", "docs"] {
+        std::fs::create_dir_all(home.join("src").join(p)).unwrap();
+    }
+    // On PATH (see `screenshots`), so dialogs show a plain command name.
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    let agent = dir.join("bin/demo-agent");
+    std::fs::write(&agent, DEMO_AGENT).unwrap();
+    std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let profile = |name: &str, mode: &str| {
+        format!(
+            "[[profile]]\nname = \"{name}\"\ncommand = \"demo-agent\"\nargs = [\"{mode}\"]\nbriefing = \"none\"\n\n"
+        )
+    };
+    std::fs::create_dir_all(dir.join("cfg/aiparty")).unwrap();
+    std::fs::write(
+        dir.join("cfg/aiparty/config.toml"),
+        format!(
+            "theme = \"{theme}\"\n\n{}{}{}[[profile]]\nname = \"shell\"\ncommand = \"\"\n",
+            profile("planner", "plan"),
+            profile("coder", "work"),
+            profile("reviewer", "ask"),
+        ),
+    )
+    .unwrap();
+    let ws = |name: &str, tabs: &[&str]| {
+        let d = home.join("src").join(name);
+        let tabs: Vec<String> = tabs
+            .iter()
+            .map(|p| format!(r#"{{"title":"{p}","profile":"{p}","cwd":"{}"}}"#, d.display()))
+            .collect();
+        format!(
+            r#"{{"name":"{name}","root_dir":"{}","active_tab":0,"created_at":{},"tabs":[{}]}}"#,
+            d.display(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                - 3 * 86400,
+            tabs.join(",")
+        )
+    };
+    std::fs::create_dir_all(dir.join("data/aiparty")).unwrap();
+    std::fs::write(
+        dir.join("data/aiparty/state.json"),
+        format!(
+            r#"{{"active_workspace":0,"workspaces":[{},{},{}]}}"#,
+            ws("backend-api", &["planner", "coder", "reviewer", "shell"]),
+            ws("web-app", &["coder", "shell"]),
+            ws("docs", &["planner"]),
+        ),
+    )
+    .unwrap();
+    home
+}
+
+/// Regenerate the README screenshots: `make screenshots`.
+#[test]
+#[ignore]
+fn screenshots() {
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/screenshots");
+    let settle = || std::thread::sleep(Duration::from_millis(2500));
+
+    let dir = temp_dir("shots");
+    let home = write_demo(&dir, "catppuccin-mocha");
+    let cwd = home.join("src/backend-api");
+    let path = format!(
+        "{}:{}",
+        dir.join("bin").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let h = Harness::start_with(&dir, &cwd, &[], &[("HOME", home.to_str().unwrap()), ("PATH", &path)]);
+    h.wait_for(" backend-api ", 5);
+    // Open web-app once so its tabs run, then come back.
+    h.send(b"\x1b[1;3B"); // Alt+Down
+    h.wait_for(" web-app ", 3);
+    h.send(b"\x1b[1;3A"); // Alt+Up
+    h.wait_for(" backend-api ", 3);
+    h.send(b"\x1b2"); // Alt+2: coder
+    settle();
+    h.dump_cells(&out.join("main.json"));
+
+    h.send(b"\x1bm");
+    h.wait_for("Preview", 3);
+    std::thread::sleep(Duration::from_millis(300));
+    h.dump_cells(&out.join("workspaces.json"));
+    h.send(ESC);
+    h.wait_gone("Preview", 3);
+
+    // The shell tab talks to the others.
+    h.send(b"\x1b4"); // Alt+4: shell
+    std::thread::sleep(Duration::from_millis(300));
+    h.text("clear; aiparty note set schema 'users.id is a uuid now'\r");
+    h.text("aiparty send planner 'migration 0007 is merged, ids are uuids'\r");
+    h.text("aiparty send coder 'heads up: user ids are uuids now, see note schema'\r");
+    h.text("aiparty tabs\r");
+    settle();
+    h.dump_cells(&out.join("cli.json"));
+    h.send(b"\x1bb");
+    h.wait_for("Messages", 3);
+    std::thread::sleep(Duration::from_millis(300));
+    h.dump_cells(&out.join("messages.json"));
+    h.send(ESC);
+
+    h.send(b"\x1b1"); // planner got the message
+    h.send(b"\x1bp");
+    h.text("theme");
+    std::thread::sleep(Duration::from_millis(300));
+    h.dump_cells(&out.join("palette.json"));
+    h.send(ESC);
+
+    h.send(b"\x1bt");
+    h.wait_for("New tab", 3);
+    std::thread::sleep(Duration::from_millis(300));
+    h.dump_cells(&out.join("new-tab.json"));
+    h.send(ESC);
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // The same session in a light theme.
+    let dir = temp_dir("shots-light");
+    let home = write_demo(&dir, "github-light");
+    let cwd = home.join("src/backend-api");
+    let path = format!(
+        "{}:{}",
+        dir.join("bin").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let h = Harness::start_with(&dir, &cwd, &[], &[("HOME", home.to_str().unwrap()), ("PATH", &path)]);
+    h.wait_for(" backend-api ", 5);
+    h.send(b"\x1b3"); // reviewer
+    settle();
+    h.dump_cells(&out.join("light.json"));
+    h.quit();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
