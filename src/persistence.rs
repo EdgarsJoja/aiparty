@@ -85,15 +85,10 @@ pub fn load() -> Option<SavedState> {
 
 pub fn save(state: &SavedState) -> std::io::Result<()> {
     let Some(path) = state_path() else { return Ok(()) };
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(
-        &tmp,
-        serde_json::to_string_pretty(state).map_err(std::io::Error::other)?,
-    )?;
-    std::fs::rename(tmp, path)
+    crate::config::write_atomic(
+        &path,
+        &serde_json::to_string_pretty(state).map_err(std::io::Error::other)?,
+    )
 }
 
 #[cfg(test)]

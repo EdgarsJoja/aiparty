@@ -28,6 +28,8 @@ pub struct Toast {
     pub body: String,
     pub level: Level,
     pub created: Instant,
+    /// How long it stays up.
+    pub ttl: Duration,
 }
 
 pub const TOAST_TTL: Duration = Duration::from_secs(4);
@@ -134,11 +136,17 @@ impl Notifier {
     }
 
     pub fn toast(&mut self, title: &str, body: &str, level: Level) {
+        self.toast_for(title, body, level, TOAST_TTL);
+    }
+
+    /// A toast that stays up for `ttl`, for things the user mustn't miss.
+    pub fn toast_for(&mut self, title: &str, body: &str, level: Level, ttl: Duration) {
         self.toasts.push(Toast {
             title: title.into(),
             body: body.into(),
             level,
             created: Instant::now(),
+            ttl,
         });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
@@ -148,7 +156,7 @@ impl Notifier {
     /// Drop expired toasts; returns true if anything changed.
     pub fn expire(&mut self) -> bool {
         let before = self.toasts.len();
-        self.toasts.retain(|t| t.created.elapsed() < TOAST_TTL);
+        self.toasts.retain(|t| t.created.elapsed() < t.ttl);
         before != self.toasts.len()
     }
 

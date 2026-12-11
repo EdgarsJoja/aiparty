@@ -363,9 +363,13 @@ impl App {
         tab.draft = 0;
         tab.seen_cwd = None;
         tab.bridge_seen.clear();
+        tab.bridge_key = messaging::new_bridge_key();
+        if self.socket.is_some() {
+            env.insert(ipc::ENV_BRIDGE_KEY.to_string(), tab.bridge_key.clone());
+        }
         let m = &self.cfg.messaging;
         if let (true, true, true, Some(p)) = (m.enabled, m.briefing, self.socket.is_some(), &profile) {
-            let text = briefing_for(p, ws_name, &tab.title);
+            let text = briefing_for(p, ws_name, &tab.title, &tab.bridge_key);
             match p.briefing_mode() {
                 BriefingMode::Args => args.extend(messaging::expand_args(&p.briefing_args(), &text)),
                 BriefingMode::FirstMessage => {
@@ -1066,7 +1070,7 @@ impl App {
                 let title = tab.title.clone();
                 let text = format!(
                     "{}{}",
-                    briefing_for(&p, &ws_name, &title),
+                    briefing_for(&p, &ws_name, &title, &tab.bridge_key),
                     messaging::FIRST_MESSAGE_SUFFIX
                 );
                 if let Some(t) = self.workspaces[ws].active_mut() {
@@ -1322,8 +1326,9 @@ impl App {
         changed
     }
 
-    /// Run `[[aiparty …]]` blocks printed by sandboxed agents (which can't run
-    /// the `aiparty` command) and send the results back to them.
+    /// Run `[[aiparty:<key> …]]` blocks printed by sandboxed agents (which can't
+    /// run the `aiparty` command) and send the results back to them. Only blocks
+    /// with the tab's own key run, so ones in text the agent merely shows don't.
     fn scan_bridges(&mut self, now: Instant) -> bool {
         const EVERY: Duration = Duration::from_millis(500);
         const QUIET: Duration = Duration::from_millis(300);
@@ -1354,7 +1359,7 @@ impl App {
                 // Every block runs once: the screen is a viewport that agent TUIs
                 // scroll and redraw, so a block showing up again says nothing about
                 // whether it was asked again. Agents tag repeats (`… #2`) instead.
-                for b in messaging::parse_bridge_blocks(&s.recent_text(BRIDGE_ROWS)) {
+                for b in messaging::parse_bridge_blocks(&s.recent_text(BRIDGE_ROWS), &tab.bridge_key) {
                     if tab.bridge_seen.insert(b.hash) {
                         found.push((wi, tab.id, b));
                     }
@@ -1456,7 +1461,7 @@ impl App {
                     let wants = p.briefing_mode() != BriefingMode::None;
                     if brief && wants && tab.briefed_pid != Some(pid) {
                         tab.briefed_pid = Some(pid);
-                        let text = briefing_for(p, &ws_name, &tab.title);
+                        let text = briefing_for(p, &ws_name, &tab.title, &tab.bridge_key);
                         tab.briefing_pending = Some(format!("{text}{}", messaging::FIRST_MESSAGE_SUFFIX));
                     }
                 }
@@ -1474,7 +1479,7 @@ impl App {
             }
             tab.last_delivery = Some(now);
             // Never run blocks that aiparty itself typed in (e.g. the briefing).
-            for b in messaging::parse_bridge_blocks(text) {
+            for b in messaging::parse_bridge_blocks(text, &tab.bridge_key) {
                 tab.bridge_seen.insert(b.hash);
             }
             if enter {
@@ -1917,11 +1922,11 @@ fn pick_launch_workspace(workspaces: &[Workspace], saved: usize, dir: &std::path
 }
 
 /// The briefing for a profile: the CLI version, or blocks for sandboxed agents.
-fn briefing_for(p: &crate::config::AgentProfile, ws: &str, title: &str) -> String {
+fn briefing_for(p: &crate::config::AgentProfile, ws: &str, title: &str, key: &str) -> String {
     if p.sandboxed {
-        messaging::briefing_bridge(ws, title)
+        messaging::briefing_bridge(ws, title, key)
     } else {
-        messaging::briefing(ws, title)
+        messaging::briefing(ws, title, key)
     }
 }
 

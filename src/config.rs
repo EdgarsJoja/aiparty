@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,23 @@ pub fn data_dir() -> Option<PathBuf> {
 
 pub fn state_dir() -> Option<PathBuf> {
     project_dirs().map(|d| d.state_dir().unwrap_or(d.data_dir()).to_path_buf())
+}
+
+/// Write `contents` to `path` through a temporary file and a rename, so a
+/// crash or a full disk never leaves a truncated file behind.
+pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    let tmp = path.with_file_name(name);
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(contents.as_bytes())?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -356,44 +373,104 @@ impl Config {
         std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
     }
 
-    pub fn save(&self, path: &PathBuf) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
-        std::fs::write(path, text)
+        write_atomic(path, &text)
     }
 }
 
 /// Load the config file, writing a default one if it doesn't exist yet.
-pub fn load_or_create() -> (Config, PathBuf) {
+/// The message, if any, is a short note that the config couldn't be used
+/// (the details are logged).
+pub fn load_or_create() -> (Config, PathBuf, Option<String>) {
     let path = config_dir().unwrap_or_else(|| PathBuf::from(".")).join("config.toml");
-    match std::fs::read_to_string(&path) {
+    let (cfg, warning) = load_from(&path);
+    (cfg, path, warning)
+}
+
+/// See `load_or_create`. A file that can't be read or parsed is copied to
+/// `<name>.bak` first: the Settings screen saves over it with the defaults.
+pub fn load_from(path: &Path) -> (Config, Option<String>) {
+    let error = match std::fs::read_to_string(path) {
         Ok(text) => match toml::from_str::<Config>(&text) {
             Ok(mut cfg) => {
                 if cfg.profiles.is_empty() {
                     cfg.profiles = default_profiles();
                 }
-                (cfg, path)
+                return (cfg, None);
             }
-            Err(e) => {
-                tracing::error!("invalid config {}: {e}; using defaults", path.display());
-                (Config::default(), path)
-            }
+            Err(e) => e.to_string(),
         },
-        Err(_) => {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let cfg = Config::default();
-            if let Err(e) = cfg.save(&path) {
+            if let Err(e) = cfg.save(path) {
                 tracing::warn!("could not write default config: {e}");
             }
-            (cfg, path)
+            return (cfg, None);
         }
-    }
+        Err(e) => e.to_string(),
+    };
+    tracing::error!("invalid config {}: {error}; using defaults", path.display());
+    let mut bak = path.file_name().unwrap_or_default().to_os_string();
+    bak.push(".bak");
+    let bak = path.with_file_name(bak);
+    let warning = match std::fs::copy(path, &bak) {
+        Ok(_) => {
+            tracing::warn!("copied the unusable config to {}", bak.display());
+            format!(
+                "defaults used · copy in {}",
+                bak.file_name().unwrap_or_default().to_string_lossy()
+            )
+        }
+        Err(e) => {
+            tracing::error!("could not back up {}: {e}", path.display());
+            "defaults used · fix it before changing settings".into()
+        }
+    };
+    (Config::default(), Some(warning))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("aiparty-cfg-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn broken_config_is_backed_up_not_lost() {
+        let d = temp_dir("broken");
+        let path = d.join("config.toml");
+        let text = "theme = \"nord\"\n[general\nscrollback_lines = 5\n";
+        std::fs::write(&path, text).unwrap();
+        let (cfg, warning) = load_from(&path);
+        assert_eq!(cfg.theme, Config::default().theme);
+        assert!(warning.unwrap().contains("config.toml.bak"));
+        assert_eq!(std::fs::read_to_string(d.join("config.toml.bak")).unwrap(), text);
+        // Loading doesn't touch the broken file; saving later replaces it whole.
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        cfg.save(&path).unwrap();
+        assert!(load_from(&path).1.is_none());
+        assert!(!d.join("config.toml.tmp").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn missing_config_is_created() {
+        let d = temp_dir("missing");
+        let path = d.join("sub/config.toml");
+        let (cfg, warning) = load_from(&path);
+        assert!(warning.is_none());
+        assert!(!cfg.profiles.is_empty());
+        let (again, warning) = load_from(&path);
+        assert!(warning.is_none());
+        assert_eq!(again.profiles.len(), cfg.profiles.len());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn config_roundtrip() {

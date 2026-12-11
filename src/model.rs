@@ -39,6 +39,8 @@ pub struct Tab {
     /// `[[aiparty …]]` blocks already handled (or typed in by aiparty itself).
     pub bridge_seen: std::collections::HashSet<u64>,
     pub bridge_checked: Option<Instant>,
+    /// Secret its `[[aiparty:<key> …]]` blocks must carry; new on every start.
+    pub bridge_key: String,
 }
 
 impl Tab {
@@ -71,6 +73,7 @@ impl Tab {
             seen_cwd: None,
             bridge_seen: Default::default(),
             bridge_checked: None,
+            bridge_key: String::new(),
         }
     }
 

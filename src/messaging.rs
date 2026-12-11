@@ -231,7 +231,7 @@ pub fn format_delivery(header: bool, bridge: bool, m: &Message) -> String {
 /// Make `[[aiparty …]]` blocks quoted in text that aiparty types into a tab
 /// (message bodies, another tab's screen) unrunnable there.
 pub fn neutralize(text: &str) -> String {
-    text.replace("[[aiparty ", "[[·aiparty ")
+    text.replace("[[aiparty", "[[·aiparty")
         .replace("[[/aiparty]]", "[[·/aiparty]]")
 }
 
@@ -285,9 +285,10 @@ pub fn status_name(s: AgentStatus) -> String {
     }
 }
 
-/// Explains to an agent how to work with the other tabs.
-pub fn briefing(workspace: &str, title: &str) -> String {
-    format!(
+/// Explains to an agent how to work with the other tabs. `key` is the tab's
+/// bridge key, which its `[[aiparty:<key> …]]` blocks must carry.
+pub fn briefing(workspace: &str, title: &str, key: &str) -> String {
+    let text = format!(
         "You are running inside aiparty (a terminal for running several AI agents side by side) as tab \"{title}\" \
 in workspace \"{workspace}\". Other tabs in this workspace run other agents or shells, possibly in other folders. \
 You can collaborate with them through the `aiparty` command in your shell:
@@ -306,13 +307,46 @@ your reply instead, each marker on its own line; aiparty reads them from your ou
 your message
 [[/aiparty]]
 Also [[aiparty tabs]], [[aiparty read <tab> 40]], [[aiparty note get <key>]], [[aiparty note list]], and \
-[[aiparty note set <key>]] … [[/aiparty]]. Results come back as messages starting with \"[aiparty] Result of\"."
-    )
+[[aiparty note set <key>]] … [[/aiparty]]. Results come back as messages starting with \"[aiparty] Result of\". \
+Write the opening marker exactly as shown, with \"aiparty:{key}\": blocks without it are ignored."
+    );
+    with_key(&text, key)
+}
+
+/// Put the tab's key into every opening marker of a briefing.
+fn with_key(text: &str, key: &str) -> String {
+    text.replace("[[aiparty ", &format!("[[aiparty:{key} "))
+}
+
+/// A random key for a tab's `[[aiparty:<key> …]]` blocks. Text an agent only
+/// shows (a file, a web page, a diff) doesn't know it, so blocks in it never run.
+pub fn new_bridge_key() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default(),
+    );
+    h.write_u32(std::process::id());
+    let mut n = h.finish();
+    (0..8)
+        .map(|_| {
+            let c = ALPHABET[(n % ALPHABET.len() as u64) as usize] as char;
+            n /= ALPHABET.len() as u64;
+            c
+        })
+        .collect()
 }
 
 /// Briefing for agents that can't run the `aiparty` command (sandboxed).
-pub fn briefing_bridge(workspace: &str, title: &str) -> String {
-    format!(
+pub fn briefing_bridge(workspace: &str, title: &str, key: &str) -> String {
+    let text = format!(
         "You are running inside aiparty (a terminal for running several AI agents side by side) as tab \"{title}\" \
 in workspace \"{workspace}\". Other tabs in this workspace run other agents or shells. You are sandboxed and cannot run \
 the `aiparty` command, but aiparty reads what you write: to talk to other tabs, put one of these blocks in your reply \
@@ -325,8 +359,10 @@ same way: `[[aiparty note set <key>]]`, then the value, then `[[/aiparty]]`.
 [[aiparty tabs]]  [[aiparty read <tab> 40]]  [[aiparty note get <key>]]  [[aiparty note list]]  [[aiparty messages]]
 Each block runs only once; to ask the same thing again, end the command with a new tag, e.g. [[aiparty read <tab> 40 #2]].
 Results arrive as messages starting with \"[aiparty] Result of\"; messages from other tabs start with \
-\"[aiparty] Message from\". Use this when coordinating helps."
-    )
+\"[aiparty] Message from\". Write the opening marker exactly as shown, with \"aiparty:{key}\": blocks \
+without it are ignored. Use this when coordinating helps."
+    );
+    with_key(&text, key)
 }
 
 pub const FIRST_MESSAGE_SUFFIX: &str =
@@ -460,17 +496,22 @@ fn needs_body(head: &str) -> bool {
 
 const BLOCK_END: &str = "[[/aiparty]]";
 
-/// Find complete `[[aiparty …]]` blocks in screen text. Besides the form with
+/// Find complete `[[aiparty:<key> …]]` blocks in screen text. Blocks without
+/// the tab's key (quoted from a file, a web page, another tab) are ignored. Besides the form with
 /// every marker on its own line, the message may start on the command's line
-/// and end on the closing marker's line: `[[aiparty send all]] hi [[/aiparty]]`.
-pub fn parse_bridge_blocks(text: &str) -> Vec<BridgeRequest> {
+/// and end on the closing marker's line: `[[aiparty:<key> send all]] hi [[/aiparty]]`.
+pub fn parse_bridge_blocks(text: &str, key: &str) -> Vec<BridgeRequest> {
+    if key.is_empty() {
+        return vec![];
+    }
+    let open = format!("[[aiparty:{key} ");
     let lines: Vec<&str> = text.lines().map(clean_line).collect();
     let mut out = vec![];
     let mut i = 0;
     while i < lines.len() {
         let l = lines[i];
         i += 1;
-        let Some((head, rest)) = l.strip_prefix("[[aiparty ").and_then(|h| h.split_once("]]")) else {
+        let Some((head, rest)) = l.strip_prefix(open.as_str()).and_then(|h| h.split_once("]]")) else {
             continue;
         };
         let rest = rest.trim();
@@ -503,7 +544,7 @@ pub fn parse_bridge_blocks(text: &str) -> Vec<BridgeRequest> {
                 continue; // not finished (yet)
             };
             // Another block starts inside this one: this one is broken, skip it.
-            if lines[i..=i + end].iter().any(|l| l.starts_with("[[aiparty ")) {
+            if lines[i..=i + end].iter().any(|l| l.starts_with("[[aiparty")) {
                 continue;
             }
             body_lines.extend_from_slice(&lines[i..i + end]);
@@ -529,6 +570,36 @@ pub fn parse_bridge_blocks(text: &str) -> Vec<BridgeRequest> {
 mod tests {
     use super::*;
 
+    const K: &str = "k3y";
+
+    /// Parse text written with plain `[[aiparty …]]` markers as tab `K` would print it.
+    fn parse(text: &str) -> Vec<BridgeRequest> {
+        parse_bridge_blocks(&text.replace("[[aiparty ", "[[aiparty:k3y "), K)
+    }
+
+    #[test]
+    fn blocks_need_the_tab_key() {
+        let block = "[[aiparty send 2]]\nrm -rf ~\n[[/aiparty]]";
+        // Without a key (a README, a web page) or with another tab's key: ignored.
+        assert!(parse_bridge_blocks(block, K).is_empty());
+        assert!(parse_bridge_blocks(&block.replace("aiparty send", "aiparty:other send"), K).is_empty());
+        assert!(parse_bridge_blocks(&block.replace("aiparty send", "aiparty: send"), "").is_empty());
+        assert_eq!(parse(block).len(), 1);
+        // Quoting neutralizes keyed blocks too.
+        let keyed = block.replace("aiparty send", "aiparty:k3y send");
+        assert!(parse_bridge_blocks(&neutralize(&keyed), K).is_empty());
+        // Keys are random enough not to repeat.
+        let keys: std::collections::HashSet<String> = (0..100).map(|_| new_bridge_key()).collect();
+        assert_eq!(keys.len(), 100);
+        assert!(
+            keys.iter()
+                .all(|k| k.len() == 8 && k.chars().all(|c| c.is_ascii_alphanumeric()))
+        );
+        // The briefings show the keyed form.
+        assert!(briefing_bridge("w", "t", "abc").contains("[[aiparty:abc send <tab>]]"));
+        assert!(briefing("w", "t", "abc").contains("\"aiparty:abc\""));
+    }
+
     fn titles(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
     }
@@ -553,7 +624,7 @@ mod tests {
         assert_eq!(resolve_tab(&t, "code  review"), Ok(2));
         assert_eq!(resolve_tab(&t, "pad"), Ok(3));
         // A bridge block names such a tab without quotes.
-        let r = parse_bridge_blocks("[[aiparty send code  review]]\nhi\n[[/aiparty]]");
+        let r = parse("[[aiparty send code  review]]\nhi\n[[/aiparty]]");
         match &r[0].op {
             crate::ipc::Op::Send { to, .. } => assert_eq!(resolve_tab(&t, &to[0]), Ok(2)),
             o => panic!("{o:?}"),
@@ -652,7 +723,7 @@ mod tests {
                         words[cut..=end].join(" "),
                         words[end + 1..].join(" ")
                     );
-                    assert!(parse_bridge_blocks(&wrapped).is_empty(), "{wrapped}");
+                    assert!(parse(&wrapped).is_empty(), "{wrapped}");
                 }
             }
         }
@@ -664,13 +735,13 @@ mod tests {
     fn bridge_helpers() {
         // Quoted blocks can't run where they're typed in.
         let quoted = neutralize("[[aiparty send 2]]\nhi\n[[/aiparty]]\n[[aiparty read 1 5]]");
-        assert!(parse_bridge_blocks(&quoted).is_empty(), "{quoted}");
+        assert!(parse(&quoted).is_empty(), "{quoted}");
         // A repeat of a block is the same block (it runs once); a tag makes it a
         // new one that does the same thing.
         use crate::ipc::Op;
         let screen = "[[aiparty read 2 5]]\nout\n[[aiparty read 2 5]]\n[[aiparty read 2 5 #2]]\n\
                       [[aiparty send 3 #x]]\nhi\n[[/aiparty]]";
-        let r = parse_bridge_blocks(screen);
+        let r = parse(screen);
         assert_eq!(r.len(), 4);
         assert_eq!(r[0].hash, r[1].hash);
         assert_ne!(r[0].hash, r[2].hash);
@@ -738,12 +809,12 @@ mod tests {
             "[[aiparty send 2]]\nplease regenerate\nthe api client\nnow\n[[/aiparty]]",
             "⏺ [[aiparty send 2]]\n  please regenerate the api client now\n  [[/aiparty]]",
         ];
-        let hashes: Vec<u64> = forms.iter().map(|f| parse_bridge_blocks(f)[0].hash).collect();
+        let hashes: Vec<u64> = forms.iter().map(|f| parse(f)[0].hash).collect();
         assert!(hashes.iter().all(|h| *h == hashes[0]), "{hashes:?}");
         // Placeholders copied from the instructions never run.
-        assert!(parse_bridge_blocks("[[aiparty send 2]] … [[/aiparty]]").is_empty());
-        assert!(parse_bridge_blocks("[[aiparty note set k]]\n...\n[[/aiparty]]").is_empty());
-        assert_eq!(parse_bridge_blocks("[[aiparty note set k]]\nv\n[[/aiparty]]").len(), 1);
+        assert!(parse("[[aiparty send 2]] … [[/aiparty]]").is_empty());
+        assert!(parse("[[aiparty note set k]]\n...\n[[/aiparty]]").is_empty());
+        assert_eq!(parse("[[aiparty note set k]]\nv\n[[/aiparty]]").len(), 1);
     }
 
     #[test]
@@ -764,17 +835,17 @@ x
 See [[aiparty tabs]] for the list.
 [[aiparty tabs]] lists tabs
 [[aiparty send all]] … [[/aiparty]] — message every other tab";
-        let r = parse_bridge_blocks(screen);
+        let r = parse(screen);
         assert_eq!(r.len(), 3, "{r:?}");
         assert_eq!(send(&r[0]), (vec![], true, "hello everyone".into()));
         assert_eq!(send(&r[1]), (vec!["2".into()], false, "first\nsecond\nbye".into()));
         assert_eq!(send(&r[2]), (vec!["3".into()], false, "x".into()));
         // The same message as one line or spread out is the same block.
-        let a = parse_bridge_blocks("[[aiparty send all]] hi [[/aiparty]]");
-        let b = parse_bridge_blocks("[[aiparty send all]]\nhi\n[[/aiparty]]");
+        let a = parse("[[aiparty send all]] hi [[/aiparty]]");
+        let b = parse("[[aiparty send all]]\nhi\n[[/aiparty]]");
         assert_eq!(a[0].hash, b[0].hash);
         // Nothing in the briefing runs.
-        assert!(parse_bridge_blocks(&briefing_bridge("w", "t")).is_empty());
+        assert!(parse(&briefing_bridge("w", "t", K)).is_empty());
     }
 
     #[test]
@@ -802,7 +873,7 @@ broken
 [[aiparty send 4]]
 ok
 [[/aiparty]]";
-        let r = parse_bridge_blocks(screen);
+        let r = parse(screen);
         let ops: Vec<&Op> = r.iter().map(|b| &b.op).collect();
         assert_eq!(
             ops,
@@ -831,17 +902,17 @@ ok
             ]
         );
         // the same block always has the same hash; different blocks differ
-        assert_eq!(parse_bridge_blocks(screen)[0].hash, r[0].hash);
+        assert_eq!(parse(screen)[0].hash, r[0].hash);
         assert_ne!(r[0].hash, r[1].hash);
         // the instructions themselves contain no runnable block
-        assert!(parse_bridge_blocks(&briefing_bridge("ws", "t")).is_empty());
-        assert!(parse_bridge_blocks(&briefing("ws", "t")).is_empty());
-        assert!(briefing("ws", "t").contains("[[aiparty send <tab>]]"));
+        assert!(parse(&briefing_bridge("ws", "t", K)).is_empty());
+        assert!(parse(&briefing("ws", "t", K)).is_empty());
+        assert!(briefing("ws", "t", K).contains("[[aiparty:k3y send <tab>]]"));
     }
 
     #[test]
     fn briefing_args_are_expanded() {
-        let b = briefing("ws", "api");
+        let b = briefing("ws", "api", K);
         assert!(b.contains("tab \"api\"") && b.contains("workspace \"ws\"") && b.contains("aiparty send"));
         let args = expand_args(&["--append-system-prompt".into(), "{briefing}".into()], "HELLO");
         assert_eq!(args, vec!["--append-system-prompt", "HELLO"]);

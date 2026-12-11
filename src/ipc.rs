@@ -15,6 +15,8 @@ use crate::event::{AppEvent, TabId};
 pub const ENV_SOCKET: &str = "AIPARTY_SOCKET";
 pub const ENV_TAB: &str = "AIPARTY_TAB";
 pub const ENV_WORKSPACE: &str = "AIPARTY_WORKSPACE";
+/// The tab's bridge key (see `messaging::new_bridge_key`), for `aiparty agent-help`.
+pub const ENV_BRIDGE_KEY: &str = "AIPARTY_BRIDGE_KEY";
 
 const MAX_REQUEST: u64 = 4 * 1024 * 1024;
 

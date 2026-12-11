@@ -667,7 +667,7 @@ fn change_agent_and_sandbox_bridge() {
     let agent = dir.join("boxagent");
     std::fs::write(
         &agent,
-        "#!/bin/sh\nstty -echo\nwhile IFS= read -r line; do printf '%s\\n' \"$line\"; done\n",
+        "#!/bin/sh\nstty -echo\nprintf 'bridge-key=%s\\n' \"$AIPARTY_BRIDGE_KEY\"\nwhile IFS= read -r line; do printf '%s\\n' \"$line\"; done\n",
     )
     .unwrap();
     std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -692,6 +692,8 @@ fn change_agent_and_sandbox_bridge() {
     h.text("y");
     h.wait_gone("Change agent", 3);
     h.wait_for("│ boxed ", 5);
+    let key = bridge_key(&h);
+    let k = |t: &str| keyed(t, &key);
     // It is briefed with the block syntax (whose examples must not run).
     h.wait_for("Results arrive as messages", 10);
 
@@ -703,17 +705,20 @@ fn change_agent_and_sandbox_bridge() {
     h.wait_gone("New tab", 3);
     h.send(ALT_LEFT);
 
-    // The agent prints a send block: tab 2 runs it, exactly once.
-    h.text("[[aiparty send 2]]\recho sandbox-$((5*5))\r[[/aiparty]]\r");
+    // A block without the tab's key (a file or web page the agent shows) is
+    // ignored; one with it is run by tab 2, exactly once.
+    h.text("[[aiparty send 2]]\recho unkeyed-$((3*3))\r[[/aiparty]]\r");
+    h.text(&k("[[aiparty send 2]]\recho sandbox-$((5*5))\r[[/aiparty]]\r"));
     h.send(ALT_RIGHT);
     h.wait_for("sandbox-25", 10);
     std::thread::sleep(Duration::from_millis(2500));
     let n = h.screen().lines().filter(|l| l.contains("sandbox-25")).count();
     assert_eq!(n, 1, "{}", h.screen());
+    assert!(!h.screen().contains("unkeyed-9"), "{}", h.screen());
 
     // A query block gets its result typed back into the agent.
     h.send(ALT_LEFT);
-    h.text("[[aiparty tabs]]\r");
+    h.text(&k("[[aiparty tabs]]\r"));
     h.wait_for("[aiparty] Result of \"tabs\"", 10);
     h.wait_for("workspace \"default\"", 3);
 
@@ -728,14 +733,14 @@ fn change_agent_and_sandbox_bridge() {
         }
     };
     std::thread::sleep(Duration::from_millis(1500));
-    h.text("[[aiparty read 2 3]]\r");
+    h.text(&k("[[aiparty read 2 3]]\r"));
     wait_results(&h, 1);
     assert_eq!(results(&h), 1, "{}", h.screen());
     std::thread::sleep(Duration::from_millis(3500));
-    h.text("[[aiparty read 2 3]]\r");
+    h.text(&k("[[aiparty read 2 3]]\r"));
     std::thread::sleep(Duration::from_millis(5000));
     assert_eq!(results(&h), 1, "{}", h.screen());
-    h.text("[[aiparty read 2 3 #2]]\r");
+    h.text(&k("[[aiparty read 2 3 #2]]\r"));
     wait_results(&h, 2);
     assert_eq!(results(&h), 2, "{}", h.screen());
     assert!(h.screen().contains("Result of \"read 2 3 #2\""), "{}", h.screen());
@@ -743,13 +748,13 @@ fn change_agent_and_sandbox_bridge() {
     // `send all` written on one line reaches the other tab. (Wait for the
     // Enter after the last result first, or the lines run together.)
     std::thread::sleep(Duration::from_millis(1500));
-    h.text("[[aiparty send all]] echo inline-$((6*7)) [[/aiparty]]\r");
+    h.text(&k("[[aiparty send all]] echo inline-$((6*7)) [[/aiparty]]\r"));
     h.send(ALT_RIGHT);
     h.wait_for("inline-42", 10);
 
     // A block taller than the screen still runs: it is read from scrollback.
     h.send(ALT_LEFT);
-    let mut tall = String::from("[[aiparty send 2]]\r");
+    let mut tall = k("[[aiparty send 2]]\r");
     for i in 0..ROWS * 2 {
         tall.push_str(&format!(": filler {i}\r"));
     }
@@ -766,6 +771,21 @@ fn change_agent_and_sandbox_bridge() {
 
 /// Write a fake agent (a python3 script) and a config with a `shell` profile
 /// and `name` running it. None if there is no python3.
+/// The bridge key a test agent printed as `bridge-key=<key>`.
+fn bridge_key(h: &Harness) -> String {
+    h.wait_for("bridge-key=", 10);
+    let screen = h.screen();
+    let at = screen.find("bridge-key=").unwrap() + "bridge-key=".len();
+    let key: String = screen[at..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+    assert_eq!(key.len(), 8, "{screen}");
+    key
+}
+
+/// `[[aiparty …]]` markers as the tab with `key` must write them.
+fn keyed(text: &str, key: &str) -> String {
+    text.replace("[[aiparty ", &format!("[[aiparty:{key} "))
+}
+
 fn python_agent(dir: &std::path::Path, name: &str, script: &str, extra: &str) -> Option<()> {
     let ok = std::process::Command::new("python3")
         .arg("-c")
@@ -888,7 +908,7 @@ import os, signal, sys, termios, textwrap
 a = termios.tcgetattr(0)
 a[3] &= ~termios.ECHO
 termios.tcsetattr(0, termios.TCSANOW, a)
-lines = ["rewrap ready"]
+lines = ["rewrap ready bridge-key=" + os.environ.get("AIPARTY_BRIDGE_KEY", "")]
 def draw(*_):
     w = os.get_terminal_size(1).columns - 2
     out = "\x1b[2J\x1b[H"
@@ -914,7 +934,11 @@ fn resize_does_not_run_bridge_blocks_again() {
 
     // One line at this width; after the resize it wraps differently.
     h.send(ALT_LEFT);
-    h.text("[[aiparty send 2]] echo resized-$((6*6)) one two three four five six seven eight nine ten [[/aiparty]]\r");
+    let key = bridge_key(&h);
+    h.text(&keyed(
+        "[[aiparty send 2]] echo resized-$((6*6)) one two three four five six seven eight nine ten [[/aiparty]]\r",
+        &key,
+    ));
     h.send(ALT_RIGHT);
     h.wait_for("resized-36 one", 10);
     let runs = |h: &Harness| h.screen().matches("resized-36 one").count();
@@ -925,7 +949,7 @@ fn resize_does_not_run_bridge_blocks_again() {
         h.resize(rows, cols);
         std::thread::sleep(Duration::from_millis(1500));
     }
-    h.wait_for("[[aiparty send 2]]", 3);
+    h.wait_for(&keyed("[[aiparty send 2]]", &key), 3);
     h.send(ALT_RIGHT);
     std::thread::sleep(Duration::from_millis(3000));
     assert_eq!(runs(&h), 1, "{}", h.screen());
@@ -941,7 +965,7 @@ fn custom_agent_is_briefed_without_setup() {
     let agent = dir.join("myagent");
     std::fs::write(
         &agent,
-        "#!/bin/sh\nstty -echo\nwhile IFS= read -r line; do printf '%s\\n' \"$line\"; done\n",
+        "#!/bin/sh\nstty -echo\nprintf 'bridge-key=%s\\n' \"$AIPARTY_BRIDGE_KEY\"\nwhile IFS= read -r line; do printf '%s\\n' \"$line\"; done\n",
     )
     .unwrap();
     std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -964,14 +988,15 @@ fn custom_agent_is_briefed_without_setup() {
         h.wait_gone("New tab", 3);
     };
     open("custom"); // tab 2
-    // Briefed automatically, including the fallback block syntax.
-    h.wait_for("[[aiparty send <tab>]]", 10);
+    let key = bridge_key(&h);
+    // Briefed automatically, including the fallback block syntax with its key.
+    h.wait_for(&keyed("[[aiparty send <tab>]]", &key), 10);
     h.wait_for("command isn't available", 3);
     open("shell"); // tab 3
     h.send(ALT_LEFT);
 
     // Blocks work without the sandboxed flag.
-    h.text("[[aiparty send 3]]\recho plain-$((6*6))\r[[/aiparty]]\r");
+    h.text(&keyed("[[aiparty send 3]]\recho plain-$((6*6))\r[[/aiparty]]\r", &key));
     h.send(ALT_RIGHT);
     h.wait_for("plain-36", 10);
 

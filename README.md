@@ -155,16 +155,18 @@ command palette (Alt+P). Agent profiles without their own needs-input pattern us
 approval and folder-trust prompts, so a briefing is never typed into such a prompt.
 
 ```
-[[aiparty send 2]]
+[[aiparty:k7m2qx9a send 2]]
 please regenerate the API client
 [[/aiparty]]
 
-[[aiparty tabs]]   [[aiparty read web 40]]   [[aiparty note get spec]]   [[aiparty note list]]   [[aiparty messages]]
-[[aiparty whoami]]  [[aiparty note rm spec]]   [[aiparty note set spec]] … [[/aiparty]]
-[[aiparty send all]] … [[/aiparty]]     [[aiparty send 2,3]] … [[/aiparty]]
+[[aiparty:KEY tabs]]   [[aiparty:KEY read web 40]]   [[aiparty:KEY note get spec]]   [[aiparty:KEY note list]]
+[[aiparty:KEY messages]]   [[aiparty:KEY whoami]]   [[aiparty:KEY note rm spec]]   [[aiparty:KEY note set spec]] … [[/aiparty]]
+[[aiparty:KEY send all]] … [[/aiparty]]     [[aiparty:KEY send 2,3]] … [[/aiparty]]
 ```
 
-Each block runs once. Answers to queries (`tabs`, `read`, `note get`…) are typed back into the agent as a message
+`KEY` is a random key that each tab gets when it starts. The briefing tells the agent its key, and it is also in
+`$AIPARTY_BRIDGE_KEY`. Blocks without the tab's own key are ignored. This means a block that only appears in
+something the agent shows, such as a file, a web page or a diff, never runs. Each block runs once. Answers to queries (`tabs`, `read`, `note get`…) are typed back into the agent as a message
 starting with `[aiparty] Result of …`, and errors as `[aiparty] Error in …`. A block that only sends gets no answer.
 Messages *to* a sandboxed agent tell it to reply with a block; other agents are told to use `aiparty send`, with the
 block as a fallback. Approval and

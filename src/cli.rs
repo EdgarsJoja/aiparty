@@ -135,7 +135,8 @@ fn to_op(cmd: Command) -> Result<Op, String> {
 pub fn run(cmd: Command) -> i32 {
     if let Command::AgentHelp = cmd {
         let ws = std::env::var(ipc::ENV_WORKSPACE).unwrap_or_else(|_| "?".into());
-        println!("{}", messaging::briefing(&ws, "(see `aiparty whoami`)"));
+        let key = std::env::var(ipc::ENV_BRIDGE_KEY).unwrap_or_else(|_| "?".into());
+        println!("{}", messaging::briefing(&ws, "(see `aiparty whoami`)", &key));
         return 0;
     }
     let json = matches!(cmd, Command::Tabs { json: true });

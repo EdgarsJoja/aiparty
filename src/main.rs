@@ -72,7 +72,7 @@ fn main() -> Result<()> {
     }
     init_logging();
 
-    let (cfg, config_path) = config::load_or_create();
+    let (cfg, config_path, config_warning) = config::load_or_create();
     let state = if cli.no_restore || !cfg.general.restore_session {
         None
     } else {
@@ -101,7 +101,17 @@ fn main() -> Result<()> {
         prev_hook(info);
     }));
 
-    let result = app::App::new(cfg, config_path, state, &cli, &terminal).and_then(|mut app| app.run(&mut terminal));
+    let result = app::App::new(cfg, config_path, state, &cli, &terminal).and_then(|mut app| {
+        if let Some(w) = &config_warning {
+            app.notifier.toast_for(
+                "config.toml has an error (see the log)",
+                w,
+                notify::Level::Error,
+                std::time::Duration::from_secs(20),
+            );
+        }
+        app.run(&mut terminal)
+    });
 
     if kitty {
         let _ = execute!(out, PopKeyboardEnhancementFlags);
