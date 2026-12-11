@@ -178,6 +178,9 @@ impl App {
                     let mut tab = Tab::new(app.alloc_id(), &st.profile, st.cwd);
                     tab.title = st.title;
                     tab.custom_title = st.custom_title;
+                    if st.stopped {
+                        tab.status = AgentStatus::Stopped;
+                    }
                     ws.tabs.push(tab);
                 }
                 ws.active_tab = sw.active_tab;
@@ -405,7 +408,7 @@ impl App {
         self.workspaces[wi].started = true;
         let name = self.workspaces[wi].name.clone();
         let mut tabs = std::mem::take(&mut self.workspaces[wi].tabs);
-        for t in &mut tabs {
+        for t in tabs.iter_mut().filter(|t| t.status != AgentStatus::Stopped) {
             self.start_session(t, &name);
         }
         self.workspaces[wi].tabs = tabs;
@@ -481,12 +484,60 @@ impl App {
         self.restart_tab(ws, ti);
     }
 
+    /// Kill every process in a workspace but keep its tabs; they stay
+    /// stopped until started again (Enter on a tab, or `s` in the Manager).
+    pub fn stop_workspace(&mut self, wi: usize) {
+        let Some(ws) = self.workspaces.get_mut(wi) else { return };
+        // Opening it later must not start the tabs again.
+        ws.started = true;
+        let mut n = 0;
+        let mut ids = vec![];
+        for tab in &mut ws.tabs {
+            if tab.is_running() {
+                n += 1;
+            }
+            tab.session = None; // drop kills the process
+            tab.status = AgentStatus::Stopped;
+            tab.working_since = None;
+            tab.pending_enter_at = None;
+            tab.detected = None;
+            tab.attention = false;
+            ids.push(tab.id);
+        }
+        let name = ws.name.clone();
+        for id in ids {
+            self.notifier.forget(id);
+        }
+        self.notifier.toast(
+            &format!("Stopped '{name}'"),
+            &format!("{n} process(es) stopped, tabs kept"),
+            Level::Info,
+        );
+        self.mark_state_dirty();
+        self.dirty = true;
+    }
+
+    /// Start the stopped tabs of a workspace.
+    pub fn start_workspace(&mut self, wi: usize) {
+        let Some(ws) = self.workspaces.get_mut(wi) else { return };
+        ws.started = true;
+        let stopped: Vec<usize> = (0..ws.tabs.len())
+            .filter(|&ti| ws.tabs[ti].status == AgentStatus::Stopped)
+            .collect();
+        for ti in stopped {
+            self.restart_tab(wi, ti);
+        }
+        self.mark_state_dirty();
+        self.dirty = true;
+    }
+
     pub fn restart_tab(&mut self, ws: usize, ti: usize) {
         let mut tab = std::mem::replace(&mut self.workspaces[ws].tabs[ti], Tab::new(0, "", PathBuf::new()));
         tab.session = None;
         let ws_name = self.workspaces[ws].name.clone();
         self.start_session(&mut tab, &ws_name);
         self.workspaces[ws].tabs[ti] = tab;
+        self.mark_state_dirty();
     }
 
     pub fn switch_workspace(&mut self, idx: usize) {
@@ -632,8 +683,8 @@ impl App {
         let visible = wi == self.active_ws && ti == self.workspaces[wi].active_tab;
         let ws_name = self.workspaces[wi].name.clone();
         let tab = &mut self.workspaces[wi].tabs[ti];
-        // Ignore the late exit of a process this tab already replaced.
-        if tab.session.as_ref().is_some_and(|s| !s.child_has_exited()) {
+        // Ignore the late exit of a process this tab already replaced or stopped.
+        if tab.status == AgentStatus::Stopped || tab.session.as_ref().is_none_or(|s| !s.child_has_exited()) {
             return;
         }
         if let Some(s) = &mut tab.session {
@@ -794,7 +845,7 @@ impl App {
             return;
         }
         let Some(tab) = self.ws().active() else { return };
-        if matches!(tab.status, AgentStatus::Exited(_)) {
+        if matches!(tab.status, AgentStatus::Exited(_) | AgentStatus::Stopped) {
             if key.code == KeyCode::Enter {
                 self.restart_active();
             }
@@ -1093,6 +1144,7 @@ impl App {
         match action {
             ConfirmAction::CloseTab(id) => self.close_tab(id),
             ConfirmAction::DeleteWorkspace(i) => self.delete_workspace(i),
+            ConfirmAction::StopWorkspace(i) => self.stop_workspace(i),
             ConfirmAction::Quit => self.should_quit = true,
             ConfirmAction::ChangeAgent(id, pi) => {
                 self.change_agent(id, pi);
@@ -1497,7 +1549,7 @@ impl App {
         let t = &ws.tabs[ti];
         let settled = matches!(
             t.status,
-            AgentStatus::Idle | AgentStatus::NeedsInput | AgentStatus::Exited(_)
+            AgentStatus::Idle | AgentStatus::NeedsInput | AgentStatus::Exited(_) | AgentStatus::Stopped
         );
         let recently_fed =
             t.pending_enter_at.is_some() || t.last_delivery.is_some_and(|d| d.elapsed() < messaging::DELIVERY_GAP);

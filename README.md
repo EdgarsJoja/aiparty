@@ -66,7 +66,7 @@ The screenshots come from a scripted session of the real binary (`make screensho
 | Alt+1…9 | go to tab N |
 | Alt+↑ / Alt+↓ | previous / next workspace |
 | Alt+T / Alt+W / Alt+R | new / close / rename tab |
-| Alt+M | workspace manager (`n` new, `e` edit name + root folder, `d` delete, `/` filter) |
+| Alt+M | workspace manager (`n` new, `e` edit name + root folder, `d` delete, `s` stop/start its processes, `/` filter) |
 | Alt+O | overview: live thumbnails of every tab (Enter opens, Tab / Shift+Tab jump to the next / previous tab needing you, `z` zoom, `x` message, `r` restart, `d` close, `w` this workspace / all, `s` sort by urgency, `/` filter) |
 | Alt+P | command palette (actions, workspaces, tabs, themes) |
 | Alt+N | jump to the next tab that needs input |

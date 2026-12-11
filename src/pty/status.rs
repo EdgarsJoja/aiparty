@@ -11,6 +11,8 @@ pub enum AgentStatus {
     Idle,
     NeedsInput,
     Exited(i32),
+    /// Stopped on purpose (workspace stop); starts again only when asked.
+    Stopped,
 }
 
 /// Output within this window counts as "working".
@@ -34,8 +36,8 @@ pub struct StatusInput<'a> {
 }
 
 pub fn detect(i: &StatusInput) -> AgentStatus {
-    if let AgentStatus::Exited(c) = i.previous {
-        return AgentStatus::Exited(c);
+    if matches!(i.previous, AgentStatus::Exited(_) | AgentStatus::Stopped) {
+        return i.previous;
     }
     let Some(last_out) = i.last_output else {
         return if i.now.saturating_duration_since(i.started) >= SILENT_START {
@@ -130,6 +132,10 @@ mod tests {
         assert_eq!(
             detect(&input(now, Some(old), None, AgentStatus::Exited(1), "", &pats)),
             AgentStatus::Exited(1)
+        );
+        assert_eq!(
+            detect(&input(now, Some(recent), None, AgentStatus::Stopped, "", &pats)),
+            AgentStatus::Stopped
         );
     }
 }

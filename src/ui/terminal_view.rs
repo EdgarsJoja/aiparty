@@ -202,16 +202,17 @@ pub fn render_pane(f: &mut Frame, app: &App, area: Rect) {
         }
     }
 
-    if let AgentStatus::Exited(code) = tab.status {
-        let (txt, color) = if code == 0 {
-            (format!(" ◌ process exited (code {code}) "), t.muted)
-        } else {
-            (format!(" ✕ process exited (code {code}) "), t.error)
-        };
+    let banner = match tab.status {
+        AgentStatus::Exited(0) => Some((" ◌ process exited (code 0) ".to_string(), t.muted, " restart  ")),
+        AgentStatus::Exited(code) => Some((format!(" ✕ process exited (code {code}) "), t.error, " restart  ")),
+        AgentStatus::Stopped => Some((" ◌ stopped ".to_string(), t.muted, " start  ")),
+        _ => None,
+    };
+    if let Some((txt, color, verb)) = banner {
         let line = Line::from(vec![
             Span::styled(txt, Style::new().fg(t.on(color)).bg(color).bold()),
             Span::styled(" Enter", Style::new().fg(t.accent).bg(t.surface).bold()),
-            Span::styled(" restart  ", Style::new().fg(t.muted).bg(t.surface)),
+            Span::styled(verb, Style::new().fg(t.muted).bg(t.surface)),
             Span::styled(
                 app.keymap.hint(crate::action::Action::CloseTab),
                 Style::new().fg(t.accent).bg(t.surface).bold(),

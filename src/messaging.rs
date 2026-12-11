@@ -84,7 +84,7 @@ pub fn ready_to_deliver(
     last_delivery: Option<Instant>,
     now: Instant,
 ) -> Readiness {
-    if matches!(status, AgentStatus::Exited(_)) {
+    if matches!(status, AgentStatus::Exited(_) | AgentStatus::Stopped) {
         return Readiness::Dead;
     }
     let quiet = |t: Option<Instant>, d: Duration| t.is_none_or(|t| now.saturating_duration_since(t) >= d);
@@ -176,6 +176,7 @@ pub fn status_name(s: AgentStatus) -> String {
         AgentStatus::Idle => "idle".into(),
         AgentStatus::NeedsInput => "needs-input".into(),
         AgentStatus::Exited(c) => format!("exited({c})"),
+        AgentStatus::Stopped => "stopped".into(),
     }
 }
 
@@ -508,7 +509,13 @@ mod tests {
         assert_eq!(r[0].hash, r[1].hash);
         assert_ne!(r[0].hash, r[2].hash);
         assert_eq!(r[0].op, r[2].op);
-        assert_eq!(r[2].op, Op::Read { tab: "2".into(), lines: 5 });
+        assert_eq!(
+            r[2].op,
+            Op::Read {
+                tab: "2".into(),
+                lines: 5
+            }
+        );
         assert_eq!(r[2].head, "read 2 5 #2");
         assert!(matches!(&r[3].op, Op::Send { to, body, .. } if to == &["3"] && body == "hi"));
         assert_eq!(strip_tag("read web #"), "read web #");

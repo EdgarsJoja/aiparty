@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::model::Workspace;
+use crate::pty::AgentStatus;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct SavedState {
@@ -34,6 +35,9 @@ pub struct SavedTab {
     pub custom_title: bool,
     pub profile: String,
     pub cwd: PathBuf,
+    /// The tab was stopped (workspace stop) and must not start on its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
 }
 
 pub fn state_path() -> Option<PathBuf> {
@@ -60,6 +64,7 @@ pub fn snapshot(workspaces: &[Workspace], active: usize) -> SavedState {
                         custom_title: t.custom_title,
                         profile: t.profile.clone(),
                         cwd: t.cwd.clone(),
+                        stopped: t.status == AgentStatus::Stopped,
                     })
                     .collect(),
             })
@@ -103,7 +108,9 @@ mod tests {
         t.title = "reviewer".into();
         t.custom_title = true;
         w.tabs.push(t);
-        w.tabs.push(Tab::new(2, "shell", PathBuf::from("/tmp")));
+        let mut stopped = Tab::new(2, "shell", PathBuf::from("/tmp"));
+        stopped.status = AgentStatus::Stopped;
+        w.tabs.push(stopped);
         w.active_tab = 1;
         w.notes.insert("spec".into(), "use v2\napi".into());
         w.approval = Some(true);
@@ -115,6 +122,8 @@ mod tests {
         assert_eq!(back.workspaces[0].active_tab, 1);
         assert_eq!(back.workspaces[0].notes["spec"], "use v2\napi");
         assert_eq!(back.workspaces[0].approval, Some(true));
+        assert!(!back.workspaces[0].tabs[0].stopped && back.workspaces[0].tabs[1].stopped);
+        assert!(!json.contains("\"stopped\":false"));
         // older state files without notes/approval still load
         let old = r#"{"active_workspace":0,"workspaces":[{"name":"a","root_dir":"/","active_tab":0,"tabs":[]}]}"#;
         let o: SavedState = serde_json::from_str(old).unwrap();

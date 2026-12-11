@@ -739,6 +739,7 @@ pub fn render_rename(f: &mut Frame, app: &App, s: &RenameState) {
 pub enum ConfirmAction {
     CloseTab(TabId),
     DeleteWorkspace(usize),
+    StopWorkspace(usize),
     Quit,
     /// Restart a tab with the profile at this index.
     ChangeAgent(TabId, usize),

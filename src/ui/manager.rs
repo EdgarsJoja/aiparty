@@ -13,6 +13,7 @@ use crate::action::Action;
 use crate::app::{App, Mode, ModeResult};
 use crate::fuzzy;
 use crate::model::ago;
+use crate::pty::AgentStatus;
 
 pub struct ManagerState {
     /// Index into the filtered list.
@@ -129,6 +130,23 @@ pub fn handle_key(app: &mut App, s: &mut ManagerState, key: KeyEvent) -> ModeRes
             }
             None => ModeResult::Keep,
         },
+        KeyCode::Char('s') => {
+            let Some(i) = selected_ws else { return ModeResult::Keep };
+            let w = &app.workspaces[i];
+            let running = w.running_count();
+            if running > 0 {
+                ModeResult::Push(Mode::Confirm(ConfirmState::new(
+                    "Stop workspace",
+                    format!("Stop {running} running process(es) in '{}'? Tabs are kept.", w.name),
+                    ConfirmAction::StopWorkspace(i),
+                )))
+            } else {
+                if w.tabs.iter().any(|t| t.status == AgentStatus::Stopped) {
+                    app.start_workspace(i);
+                }
+                ModeResult::Keep
+            }
+        }
         _ => ModeResult::Keep,
     }
 }
@@ -198,6 +216,9 @@ pub fn render(f: &mut Frame, app: &App, s: &ManagerState) {
                     format!(" {}", super::SPINNER[(app.tick as usize) % super::SPINNER.len()]),
                     Style::new().fg(t.info),
                 )
+            } else if w.is_stopped() {
+                tail.push_str(" · stopped");
+                Span::raw("  ")
             } else {
                 Span::raw("  ")
             };
@@ -292,6 +313,7 @@ pub fn render(f: &mut Frame, app: &App, s: &ManagerState) {
             ("n", "new"),
             ("e", "edit"),
             ("d", "delete"),
+            ("s", "stop/start"),
             ("/", "filter"),
             ("Esc", "close"),
         ]

@@ -75,7 +75,7 @@ fn urgency(app: &App, it: Item) -> u8 {
         _ if t.attention => 0,
         AgentStatus::Working => 1,
         AgentStatus::Idle | AgentStatus::Starting => 2,
-        AgentStatus::Exited(_) => 3,
+        AgentStatus::Exited(_) | AgentStatus::Stopped => 3,
     }
 }
 
@@ -390,6 +390,7 @@ fn detail(app: &App, it: Item, now: Instant) -> (String, Color) {
         AgentStatus::Starting => ("starting".into(), t.muted),
         AgentStatus::Exited(0) => ("exited".into(), t.muted),
         AgentStatus::Exited(c) => (format!("exited ({c})"), t.error),
+        AgentStatus::Stopped => ("stopped".into(), t.muted),
     }
 }
 

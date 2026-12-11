@@ -87,6 +87,11 @@ pub fn render(f: &mut Frame, app: &App, s: &HelpState) {
         "n / e / d".into(),
         "New / edit (name, root folder) / delete".into(),
     ));
+    lines.push(row(
+        app,
+        "s".into(),
+        "Stop all processes (tabs kept) / start them again".into(),
+    ));
     lines.push(row(app, "/".into(), "Filter".into()));
     lines.push(Line::from(""));
     lines.push(section(app, "Folder fields & folder picker"));

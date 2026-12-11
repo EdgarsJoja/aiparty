@@ -85,7 +85,7 @@ Rename, Confirm, ProfileEditor, Compose, ChangeAgent); the last one receives inp
 - **Resize**: on `Event::Resize`, compute the terminal-pane `Rect` and resize every PTY and parser to it, because tabs share one viewport.
 - **Rendering**: the app redraws only when a dirty flag is set by input, PTY output from the *active* tab (or any tab while the Manager is open), or a status change. A 100 ms tick drives spinners; while any tab is working it also redraws, which keeps Overview thumbnails live.
 - **Status detection** (heuristic, `pty/status.rs`): `Working` = output in the last ~1.5 s (output within 400 ms of a keystroke counts as echo, not work); `Idle` = no output, or a program silent for 2 s after start; `NeedsInput` = after 300 ms of quiet, the last 8 screen lines match a profile's `idle_patterns` (profiles without their own use the default approval / folder-trust patterns). NeedsInput is checked before Working. Shown as a coloured dot or spinner on each tab.
-- **Exited tabs** stay open and show "exited (code) — press Enter to restart, Alt+W to close".
+- **Exited tabs** stay open and show "exited (code) — press Enter to restart, Alt+W to close". **Stopped tabs** (Manager `s`) look the same with "stopped — Enter start", and late exit events don't overwrite them.
 
 ### Notifications
 - A `Notifier` (`notify.rs`) subscribes to `AgentStatus` transitions and fires on these events:
@@ -126,9 +126,10 @@ Rename, Confirm, ProfileEditor, Compose, ChangeAgent); the last one receives inp
   │   frontend         2 tabs  ││ tabs:  ● claude  ⠋ codex  ○ shell│
   │   docs-rewrite     1 tab  !││ (live mini-snapshot of active tab)│
   ╰────────────────────────────╯╰──────────────────────────────────╯
-   ↑↓/jk move · Enter open · n new · e edit · d delete · / filter · Esc close
+   ↑↓/jk move · Enter open · n new · e edit · d delete · s stop/start · / filter · Esc close
   ```
-  - `●` marks the active workspace; a spinner or `!` after the tab count shows activity.
+  - `●` marks the active workspace; a spinner or `!` after the tab count shows activity, and `· stopped` marks a stopped workspace.
+  - `s` **stops** the workspace after a confirm: every process is killed but the tabs stay, as `Stopped` (`◌ stopped — Enter start`). Stopped tabs never start by themselves, not even after a relaunch (`stopped` is saved in state.json). Enter starts one tab; `s` on a stopped workspace starts them all.
   - `n` opens a **New Workspace dialog**: name, root dir (with path completion and a folder picker), and optional starting tabs (pick profiles from a checklist). `e` (or `r`) edits name, root folder and the approval override.
   - `d` asks for confirmation: "Delete 'frontend' and stop 2 running process(es)?" (Yes / No).
   - `/` filters the list with fuzzy matching as you type.

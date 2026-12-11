@@ -464,6 +464,99 @@ fn workspaces_start_lazily_and_launch_dir_picks_one() {
 }
 
 #[test]
+fn stopped_workspace_keeps_tabs_and_stays_stopped() {
+    let dir = temp_dir("stop");
+    let a = dir.join("a");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(dir.join("cfg/aiparty")).unwrap();
+    // A shell that writes its pid to its directory when it starts.
+    std::fs::write(
+        dir.join("cfg/aiparty/config.toml"),
+        "[[profile]]\nname = \"marker\"\ncommand = \"/bin/sh\"\nargs = [\"-c\", \"echo $$ > pid; exec /bin/sh\"]\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("data/aiparty")).unwrap();
+    std::fs::write(
+        dir.join("data/aiparty/state.json"),
+        format!(
+            r#"{{"active_workspace":0,"workspaces":[{{"name":"alpha","root_dir":"{d}","active_tab":0,"tabs":[{{"title":"t-alpha","profile":"marker","cwd":"{d}"}}]}}]}}"#,
+            d = a.display()
+        ),
+    )
+    .unwrap();
+    let wait_pid = || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(p) = std::fs::read_to_string(a.join("pid"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+            {
+                return p;
+            }
+            assert!(Instant::now() < deadline, "tab did not start");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let alive = |pid: u32| std::path::Path::new(&format!("/proc/{pid}")).exists();
+
+    let h = Harness::start(&dir, &[]);
+    let pid = wait_pid();
+    assert!(alive(pid));
+
+    // Manager -> s -> confirm stops the process; the tab stays.
+    h.send(b"\x1bm"); // Alt+M
+    h.wait_for("Workspaces", 3);
+    h.text("s");
+    h.wait_for("Stop workspace", 3);
+    h.text("y");
+    h.wait_for("stopped", 3);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!alive(pid), "process still running after stop");
+    h.send(ESC);
+    h.wait_for("Enter start", 3);
+    h.wait_for("t-alpha", 3);
+
+    // It does not start on its own.
+    std::fs::remove_file(a.join("pid")).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!a.join("pid").exists(), "stopped tab restarted by itself");
+
+    // Enter starts it.
+    h.send(ENTER);
+    let pid = wait_pid();
+    assert!(alive(pid));
+    h.wait_gone("Enter start", 3);
+
+    // Stopped state survives a restart of aiparty.
+    h.send(b"\x1bm");
+    h.wait_for("Workspaces", 3);
+    h.text("s");
+    h.wait_for("Stop workspace", 3);
+    h.text("y");
+    h.send(ESC);
+    h.wait_for("Enter start", 3);
+    h.quit();
+    std::fs::remove_file(a.join("pid")).unwrap();
+    let h = Harness::start(&dir, &[]);
+    h.wait_for("Enter start", 5);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!a.join("pid").exists(), "stopped tab started after relaunch");
+
+    // `s` on a stopped workspace starts it again.
+    h.send(b"\x1bm");
+    h.wait_for("Workspaces", 3);
+    h.text("s");
+    wait_pid();
+    h.send(ESC);
+    h.wait_gone("Workspaces", 3);
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn overview_shows_every_tab_and_opens_one() {
     let dir = temp_dir("overview");
     std::fs::create_dir_all(dir.join("data/aiparty")).unwrap();

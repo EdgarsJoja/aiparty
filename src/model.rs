@@ -175,6 +175,11 @@ impl Workspace {
     pub fn running_count(&self) -> usize {
         self.tabs.iter().filter(|t| t.is_running()).count()
     }
+
+    /// Nothing runs and at least one tab was stopped on purpose.
+    pub fn is_stopped(&self) -> bool {
+        self.running_count() == 0 && self.tabs.iter().any(|t| t.status == AgentStatus::Stopped)
+    }
 }
 
 pub fn now_unix() -> u64 {

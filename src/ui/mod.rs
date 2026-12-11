@@ -133,7 +133,7 @@ pub fn status_icon(app: &App, status: AgentStatus, attention: bool) -> (String, 
         AgentStatus::Idle if attention => (if ascii { "*" } else { "●" }.to_string(), t.success),
         AgentStatus::Idle => (if ascii { "*" } else { "●" }.to_string(), t.muted),
         AgentStatus::NeedsInput => ("!".to_string(), t.warning),
-        AgentStatus::Exited(0) => (if ascii { "-" } else { "◌" }.to_string(), t.muted),
+        AgentStatus::Exited(0) | AgentStatus::Stopped => (if ascii { "-" } else { "◌" }.to_string(), t.muted),
         AgentStatus::Exited(_) => (if ascii { "x" } else { "✕" }.to_string(), t.error),
     };
     (icon, Style::new().fg(color))
