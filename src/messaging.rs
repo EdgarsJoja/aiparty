@@ -15,6 +15,12 @@ pub const DELIVERY_GAP: Duration = Duration::from_secs(3);
 /// Delay between pasting a message and pressing Enter.
 pub const ENTER_DELAY: Duration = Duration::from_millis(150);
 
+/// How long to wait before pressing Enter after pasting `len` bytes: big
+/// pastes take agent TUIs longer to take in, and an early Enter gets lost.
+pub fn enter_delay(len: usize) -> Duration {
+    (ENTER_DELAY + Duration::from_millis(50 * (len / 1024) as u64)).min(Duration::from_secs(1))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum MsgState {
     Queued,
@@ -132,8 +138,9 @@ pub fn resolve_tab(titles: &[String], query: &str) -> Result<usize, String> {
 /// The text typed into the receiving tab.
 /// `bridge`: the receiving agent is sandboxed and replies with blocks.
 pub fn format_delivery(header: bool, bridge: bool, m: &Message) -> String {
+    let body = neutralize(&m.body);
     if !header || m.raw {
-        return m.body.clone();
+        return body;
     }
     let reply = match (&m.reply_to, bridge) {
         (Some(t), false) => format!(
@@ -142,7 +149,14 @@ pub fn format_delivery(header: bool, bridge: bool, m: &Message) -> String {
         (Some(t), true) => format!(" — reply with a [[aiparty send \"{t}\"]] … [[/aiparty]] block"),
         (None, _) => String::new(),
     };
-    format!("[aiparty] Message from {}{reply}:\n{}", m.from_label, m.body)
+    format!("[aiparty] Message from {}{reply}:\n{body}", m.from_label)
+}
+
+/// Make `[[aiparty …]]` blocks quoted in text that aiparty types into a tab
+/// (message bodies, another tab's screen) unrunnable there.
+pub fn neutralize(text: &str) -> String {
+    text.replace("[[aiparty ", "[[·aiparty ")
+        .replace("[[/aiparty]]", "[[·/aiparty]]")
 }
 
 /// Bytes to write for a paste of `text`.
@@ -199,9 +213,10 @@ as plain text, each marker on its own line (replace <tab> with a tab number or t
 [[aiparty send <tab>]]
 your message (may span lines)
 [[/aiparty]]
-[[aiparty send all]] … [[/aiparty]] — message every other tab
-[[aiparty note set <key>]] … [[/aiparty]] — save a note shared by the workspace
+Use `all` as the tab (`[[aiparty send all]]`) to message every other tab. Save a note shared by the workspace the \
+same way: `[[aiparty note set <key>]]`, then the value, then `[[/aiparty]]`.
 [[aiparty tabs]]  [[aiparty read <tab> 40]]  [[aiparty note get <key>]]  [[aiparty note list]]  [[aiparty messages]]
+Each block runs only once; to ask the same thing again, end the command with a new tag, e.g. [[aiparty read <tab> 40 #2]].
 Results arrive as messages starting with \"[aiparty] Result of\"; messages from other tabs start with \
 \"[aiparty] Message from\". Use this when coordinating helps."
     )
@@ -245,9 +260,19 @@ fn hash_block(head: &str, body: &str) -> u64 {
     h.finish()
 }
 
+/// The command line without a trailing ` #tag`, which agents add to make a
+/// repeat of a block unique (every block runs once).
+fn strip_tag(head: &str) -> &str {
+    match head.rsplit_once(" #") {
+        Some((cmd, tag)) if !tag.is_empty() && !tag.contains(char::is_whitespace) => cmd.trim_end(),
+        _ => head,
+    }
+}
+
 /// Turn a block's command line (and body) into an operation.
 fn bridge_op(head: &str, body: Option<&str>) -> Option<crate::ipc::Op> {
     use crate::ipc::Op;
+    let head = strip_tag(head);
     if head.contains('<') || head.contains('>') {
         return None; // a placeholder from the instructions, e.g. `send <tab>`
     }
@@ -313,10 +338,15 @@ fn bridge_op(head: &str, body: Option<&str>) -> Option<crate::ipc::Op> {
 }
 
 fn needs_body(head: &str) -> bool {
+    let head = strip_tag(head);
     head.starts_with("send ") || head.starts_with("note set ")
 }
 
-/// Find complete `[[aiparty …]]` blocks in screen text.
+const BLOCK_END: &str = "[[/aiparty]]";
+
+/// Find complete `[[aiparty …]]` blocks in screen text. Besides the form with
+/// every marker on its own line, the message may start on the command's line
+/// and end on the closing marker's line: `[[aiparty send all]] hi [[/aiparty]]`.
 pub fn parse_bridge_blocks(text: &str) -> Vec<BridgeRequest> {
     let lines: Vec<&str> = text.lines().map(clean_line).collect();
     let mut out = vec![];
@@ -324,11 +354,15 @@ pub fn parse_bridge_blocks(text: &str) -> Vec<BridgeRequest> {
     while i < lines.len() {
         let l = lines[i];
         i += 1;
-        let Some(head) = l.strip_prefix("[[aiparty ").and_then(|h| h.strip_suffix("]]")) else {
+        let Some((head, rest)) = l.strip_prefix("[[aiparty ").and_then(|h| h.split_once("]]")) else {
             continue;
         };
+        let rest = rest.trim();
         let head = head.split_whitespace().collect::<Vec<_>>().join(" ");
         if !needs_body(&head) {
+            if !rest.is_empty() {
+                continue; // prose that mentions a command
+            }
             if let Some(op) = bridge_op(&head, None) {
                 out.push(BridgeRequest {
                     hash: hash_block(&head, ""),
@@ -338,15 +372,32 @@ pub fn parse_bridge_blocks(text: &str) -> Vec<BridgeRequest> {
             }
             continue;
         }
-        let Some(end) = lines[i..].iter().position(|l| *l == "[[/aiparty]]") else {
-            continue; // not finished (yet)
-        };
-        // Another block starts inside this one: this one is broken, skip it.
-        if lines[i..i + end].iter().any(|l| l.starts_with("[[aiparty ")) {
-            continue;
+        let mut body_lines: Vec<&str> = vec![];
+        if let Some(b) = rest.strip_suffix(BLOCK_END) {
+            // The whole block on one line.
+            body_lines.push(b.trim());
+        } else {
+            if rest.contains(BLOCK_END) {
+                continue; // prose that mentions a block
+            }
+            if !rest.is_empty() {
+                body_lines.push(rest);
+            }
+            let Some(end) = lines[i..].iter().position(|l| l.ends_with(BLOCK_END)) else {
+                continue; // not finished (yet)
+            };
+            // Another block starts inside this one: this one is broken, skip it.
+            if lines[i..=i + end].iter().any(|l| l.starts_with("[[aiparty ")) {
+                continue;
+            }
+            body_lines.extend_from_slice(&lines[i..i + end]);
+            let last = lines[i + end].strip_suffix(BLOCK_END).unwrap_or("").trim_end();
+            if !last.is_empty() {
+                body_lines.push(last);
+            }
+            i += end + 1;
         }
-        let body = lines[i..i + end].join("\n");
-        i += end + 1;
+        let body = body_lines.join("\n");
         if let Some(op) = bridge_op(&head, Some(&body)) {
             out.push(BridgeRequest {
                 hash: hash_block(&head, &body),
@@ -440,6 +491,63 @@ mod tests {
         assert!(format_delivery(true, true, &m).contains("[[aiparty send \"api\"]]"));
         assert_eq!(paste_bytes("a\nb", false), b"a\rb");
         assert_eq!(paste_bytes("a\nb", true), b"\x1b[200~a\rb\x1b[201~");
+    }
+
+    #[test]
+    fn bridge_helpers() {
+        // Quoted blocks can't run where they're typed in.
+        let quoted = neutralize("[[aiparty send 2]]\nhi\n[[/aiparty]]\n[[aiparty read 1 5]]");
+        assert!(parse_bridge_blocks(&quoted).is_empty(), "{quoted}");
+        // A repeat of a block is the same block (it runs once); a tag makes it a
+        // new one that does the same thing.
+        use crate::ipc::Op;
+        let screen = "[[aiparty read 2 5]]\nout\n[[aiparty read 2 5]]\n[[aiparty read 2 5 #2]]\n\
+                      [[aiparty send 3 #x]]\nhi\n[[/aiparty]]";
+        let r = parse_bridge_blocks(screen);
+        assert_eq!(r.len(), 4);
+        assert_eq!(r[0].hash, r[1].hash);
+        assert_ne!(r[0].hash, r[2].hash);
+        assert_eq!(r[0].op, r[2].op);
+        assert_eq!(r[2].op, Op::Read { tab: "2".into(), lines: 5 });
+        assert_eq!(r[2].head, "read 2 5 #2");
+        assert!(matches!(&r[3].op, Op::Send { to, body, .. } if to == &["3"] && body == "hi"));
+        assert_eq!(strip_tag("read web #"), "read web #");
+        assert_eq!(strip_tag("read my #tab 5"), "read my #tab 5");
+        // Enter waits longer after big pastes, within bounds.
+        assert_eq!(enter_delay(10), ENTER_DELAY);
+        assert!(enter_delay(8 * 1024) > ENTER_DELAY);
+        assert_eq!(enter_delay(1 << 20), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn parses_inline_bridge_blocks() {
+        use crate::ipc::Op;
+        let send = |r: &BridgeRequest| match &r.op {
+            Op::Send { to, all, body, .. } => (to.clone(), *all, body.clone()),
+            o => panic!("{o:?}"),
+        };
+        let screen = "\
+⏺ [[aiparty send all]] hello everyone [[/aiparty]]
+[[aiparty send 2]] first
+  second
+  bye [[/aiparty]]
+[[aiparty send 3]]
+x
+[[/aiparty]]
+See [[aiparty tabs]] for the list.
+[[aiparty tabs]] lists tabs
+[[aiparty send all]] … [[/aiparty]] — message every other tab";
+        let r = parse_bridge_blocks(screen);
+        assert_eq!(r.len(), 3, "{r:?}");
+        assert_eq!(send(&r[0]), (vec![], true, "hello everyone".into()));
+        assert_eq!(send(&r[1]), (vec!["2".into()], false, "first\nsecond\nbye".into()));
+        assert_eq!(send(&r[2]), (vec!["3".into()], false, "x".into()));
+        // The same message as one line or spread out is the same block.
+        let a = parse_bridge_blocks("[[aiparty send all]] hi [[/aiparty]]");
+        let b = parse_bridge_blocks("[[aiparty send all]]\nhi\n[[/aiparty]]");
+        assert_eq!(a[0].hash, b[0].hash);
+        // Nothing in the briefing runs.
+        assert!(parse_bridge_blocks(&briefing_bridge("w", "t")).is_empty());
     }
 
     #[test]

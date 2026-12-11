@@ -1273,7 +1273,8 @@ impl App {
     fn scan_bridges(&mut self, now: Instant) -> bool {
         const EVERY: Duration = Duration::from_millis(500);
         const QUIET: Duration = Duration::from_millis(300);
-        const MAX_SEEN: usize = 500;
+        // Scrollback read too, so blocks taller than the screen are found.
+        const BRIDGE_ROWS: usize = 200;
         if !self.cfg.messaging.enabled {
             return false;
         }
@@ -1296,13 +1297,13 @@ impl App {
                     continue;
                 }
                 tab.bridge_checked = Some(now);
-                for b in messaging::parse_bridge_blocks(&s.screen_text()) {
+                // Every block runs once: the screen is a viewport that agent TUIs
+                // scroll and redraw, so a block showing up again says nothing about
+                // whether it was asked again. Agents tag repeats (`… #2`) instead.
+                for b in messaging::parse_bridge_blocks(&s.recent_text(BRIDGE_ROWS)) {
                     if tab.bridge_seen.insert(b.hash) {
                         found.push((wi, tab.id, b));
                     }
-                }
-                if tab.bridge_seen.len() > MAX_SEEN {
-                    tab.bridge_seen.clear();
                 }
             }
         }
@@ -1415,12 +1416,12 @@ impl App {
                 s.write(&messaging::paste_bytes(text, s.bracketed_paste()));
             }
             tab.last_delivery = Some(now);
-            // Never run blocks that aiparty itself typed in (briefing, quoted messages).
+            // Never run blocks that aiparty itself typed in (e.g. the briefing).
             for b in messaging::parse_bridge_blocks(text) {
                 tab.bridge_seen.insert(b.hash);
             }
             if enter {
-                tab.pending_enter_at = Some(now + messaging::ENTER_DELAY);
+                tab.pending_enter_at = Some(now + messaging::enter_delay(text.len()));
             }
         }
         let headers: HashMap<String, (bool, bool)> = self
@@ -1575,7 +1576,8 @@ impl App {
                     Response::ok(
                         t.session
                             .as_ref()
-                            .map(|s| s.tail_text(lines.clamp(1, 2000)))
+                            // Blocks on that screen must not run where this text lands.
+                            .map(|s| messaging::neutralize(&s.tail_text(lines.clamp(1, 2000))))
                             .unwrap_or_default(),
                     )
                 }

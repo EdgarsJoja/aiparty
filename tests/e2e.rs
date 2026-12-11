@@ -601,6 +601,47 @@ fn change_agent_and_sandbox_bridge() {
     h.wait_for("[aiparty] Result of \"tabs\"", 10);
     h.wait_for("workspace \"default\"", 3);
 
+    // A read runs once: the same block again (a redraw or a repeat) doesn't run,
+    // a tagged repeat does. Blocks on the other tab's screen come back quoted,
+    // so they don't run here.
+    let results = |h: &Harness| h.screen().matches("Result of \"read 2 3").count();
+    let wait_results = |h: &Harness, n: usize| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while results(h) < n && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    std::thread::sleep(Duration::from_millis(1500));
+    h.text("[[aiparty read 2 3]]\r");
+    wait_results(&h, 1);
+    assert_eq!(results(&h), 1, "{}", h.screen());
+    std::thread::sleep(Duration::from_millis(3500));
+    h.text("[[aiparty read 2 3]]\r");
+    std::thread::sleep(Duration::from_millis(5000));
+    assert_eq!(results(&h), 1, "{}", h.screen());
+    h.text("[[aiparty read 2 3 #2]]\r");
+    wait_results(&h, 2);
+    assert_eq!(results(&h), 2, "{}", h.screen());
+    assert!(h.screen().contains("Result of \"read 2 3 #2\""), "{}", h.screen());
+
+    // `send all` written on one line reaches the other tab. (Wait for the
+    // Enter after the last result first, or the lines run together.)
+    std::thread::sleep(Duration::from_millis(1500));
+    h.text("[[aiparty send all]] echo inline-$((6*7)) [[/aiparty]]\r");
+    h.send(ALT_RIGHT);
+    h.wait_for("inline-42", 10);
+
+    // A block taller than the screen still runs: it is read from scrollback.
+    h.send(ALT_LEFT);
+    let mut tall = String::from("[[aiparty send 2]]\r");
+    for i in 0..ROWS * 2 {
+        tall.push_str(&format!(": filler {i}\r"));
+    }
+    tall.push_str("echo tall-$((7*7))\r[[/aiparty]]\r");
+    h.text(&tall);
+    h.send(ALT_RIGHT);
+    h.wait_for("tall-49", 15);
+
     h.quit();
     let state = std::fs::read_to_string(dir.join("data/aiparty/state.json")).unwrap();
     assert!(state.contains("\"profile\": \"boxed\""), "{state}");

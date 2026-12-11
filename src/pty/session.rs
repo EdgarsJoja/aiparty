@@ -335,17 +335,58 @@ impl PtySession {
         Some((pid, name))
     }
 
-    /// The whole visible screen as text.
-    pub fn screen_text(&self) -> String {
-        self.parser.lock().map(|p| p.screen().contents()).unwrap_or_default()
-    }
-
-    /// The last `n` non-blank lines of the visible screen.
-    pub fn tail_text(&self, n: usize) -> String {
-        let Ok(p) = self.parser.lock() else {
+    /// The live screen's text, even while the user has scrolled back.
+    pub fn live_screen_text(&self) -> String {
+        let Ok(mut p) = self.parser.lock() else {
             return String::new();
         };
-        let contents = p.screen().contents();
+        let offset = p.screen().scrollback();
+        if offset == 0 {
+            return p.screen().contents();
+        }
+        p.screen_mut().set_scrollback(0);
+        let text = p.screen().contents();
+        p.screen_mut().set_scrollback(offset);
+        text
+    }
+
+    /// The live screen's text with up to `max_rows` rows of scrollback above
+    /// it, so text taller than the screen can be read whole.
+    pub fn recent_text(&self, max_rows: usize) -> String {
+        let Ok(mut p) = self.parser.lock() else {
+            return String::new();
+        };
+        let offset = p.screen().scrollback();
+        p.screen_mut().set_scrollback(usize::MAX);
+        let mut pos = p.screen().scrollback().min(max_rows);
+        let (rows, cols) = p.screen().size();
+        let (rows, cols) = (u16::from(rows) as usize, u16::from(cols));
+        let mut out = String::new();
+        let take = |p: &Parser, n: usize, out: &mut String| {
+            let s = p.screen();
+            for (r, text) in s.rows(0, cols).enumerate().take(n) {
+                out.push_str(text.trim_end());
+                if !s.row_wrapped(r as u16) {
+                    out.push('\n');
+                }
+            }
+        };
+        // Pages from the oldest rows down; each takes only rows above the next.
+        while pos > 0 {
+            p.screen_mut().set_scrollback(pos);
+            let n = pos.min(rows);
+            take(&p, n, &mut out);
+            pos -= n;
+        }
+        p.screen_mut().set_scrollback(0);
+        take(&p, rows, &mut out);
+        p.screen_mut().set_scrollback(offset);
+        out
+    }
+
+    /// The last `n` non-blank lines of the live screen.
+    pub fn tail_text(&self, n: usize) -> String {
+        let contents = self.live_screen_text();
         let lines: Vec<&str> = contents.lines().filter(|l| !l.trim().is_empty()).collect();
         lines[lines.len().saturating_sub(n)..].join("\n")
     }
