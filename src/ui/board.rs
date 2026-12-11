@@ -31,6 +31,7 @@ fn state_icon(m: &MsgState) -> &'static str {
     match m {
         MsgState::Queued => "⏳",
         MsgState::AwaitingApproval => "⚠",
+        MsgState::InFlight => "↪",
         MsgState::Delivered => "✓",
         MsgState::Rejected | MsgState::Failed(_) => "✕",
     }
@@ -127,7 +128,7 @@ pub fn render(f: &mut Frame, app: &App, s: &BoardState) {
             Line::from(Span::styled("  No messages yet.", Style::new().fg(t.muted))),
             Line::from(""),
             Line::from(Span::styled(
-                "  Agents send them with: aiparty send <tab> \"<message>\"",
+                "  Agents send them with: aiparty send \"<tab>\" \"<message>\"",
                 Style::new().fg(t.muted),
             )),
             Line::from(Span::styled(
@@ -141,7 +142,7 @@ pub fn render(f: &mut Frame, app: &App, s: &BoardState) {
             .iter()
             .map(|m| {
                 let color = match m.state {
-                    MsgState::Queued => t.info,
+                    MsgState::Queued | MsgState::InFlight => t.info,
                     MsgState::AwaitingApproval => t.warning,
                     MsgState::Delivered => t.success,
                     _ => t.error,
@@ -187,8 +188,16 @@ pub fn render(f: &mut Frame, app: &App, s: &BoardState) {
                     Span::styled("State ", Style::new().fg(t.muted)),
                     Span::styled(m.state.describe(), Style::new().fg(t.fg)),
                 ]),
-                Line::from(""),
             ];
+            if m.state == MsgState::Queued {
+                if let Some(why) = app.ws().wait_reason(m.to) {
+                    v.push(Line::from(vec![
+                        Span::styled("      ", Style::new().fg(t.muted)),
+                        Span::styled(format!("waiting: {why}"), Style::new().fg(t.warning)),
+                    ]));
+                }
+            }
+            v.push(Line::from(""));
             v.extend(
                 m.body
                     .lines()

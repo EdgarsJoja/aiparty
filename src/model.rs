@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::event::TabId;
-use crate::messaging::{Message, MsgState};
+use crate::messaging::{Message, MsgState, PendingEnter};
 use crate::pty::{AgentStatus, PtySession};
 
 pub struct Tab {
@@ -21,8 +21,11 @@ pub struct Tab {
     pub attention: bool,
     /// Briefing to paste once the agent is first idle (first-message mode).
     pub briefing_pending: Option<String>,
-    /// Press Enter at this time (after a pasted message).
-    pub pending_enter_at: Option<Instant>,
+    /// Enter to press (and confirm) after pasted text.
+    pub pending_enter: Option<PendingEnter>,
+    /// Roughly how many characters the user typed into the tab without
+    /// submitting them (messages wait while there are any).
+    pub draft: usize,
     pub last_delivery: Option<Instant>,
     /// Profile of an agent started by hand in this (shell) tab, while it runs.
     pub detected: Option<String>,
@@ -58,7 +61,8 @@ impl Tab {
             working_since: None,
             attention: false,
             briefing_pending: None,
-            pending_enter_at: None,
+            pending_enter: None,
+            draft: 0,
             last_delivery: None,
             detected: None,
             detect_checked: None,
@@ -158,6 +162,12 @@ impl Workspace {
     }
 
     /// Messages waiting to be delivered to (or approved for) this tab.
+    /// Why a queued message for `tab` isn't delivered yet (None: it's about to be).
+    pub fn wait_reason(&self, tab: TabId) -> Option<String> {
+        let t = self.tabs.iter().find(|t| t.id == tab)?;
+        crate::messaging::wait_reason(&t.title, t.status, t.draft > 0)
+    }
+
     pub fn pending_for(&self, tab: TabId) -> usize {
         self.messages
             .iter()

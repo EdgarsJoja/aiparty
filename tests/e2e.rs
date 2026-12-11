@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use portable_pty::{Child, CommandBuilder, PtySize, native_pty_system};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 const ROWS: u16 = 32;
 const COLS: u16 = 120;
@@ -17,6 +17,7 @@ struct Harness {
     parser: Arc<Mutex<vt100::Parser>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Box<dyn Child + Send + Sync>,
+    master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
     dir: PathBuf,
 }
 
@@ -67,11 +68,13 @@ impl Harness {
         )));
         let writer = Arc::new(Mutex::new(pair.master.take_writer().unwrap()));
         let mut reader = pair.master.try_clone_reader().unwrap();
+        let master = Arc::new(Mutex::new(pair.master));
         {
             let parser = parser.clone();
             let writer = writer.clone();
+            let master = master.clone();
             std::thread::spawn(move || {
-                let _master = pair.master; // keep the pty open
+                let _master = master; // keep the pty open
                 let mut buf = [0u8; 8192];
                 while let Ok(n) = reader.read(&mut buf) {
                     if n == 0 {
@@ -90,6 +93,7 @@ impl Harness {
             parser,
             writer,
             child,
+            master,
             dir: dir.to_path_buf(),
         };
         h.wait_for("NORMAL", 10);
@@ -106,6 +110,25 @@ impl Harness {
 
     fn text(&self, s: &str) {
         self.send(s.as_bytes());
+    }
+
+    /// Resize the terminal aiparty runs in.
+    fn resize(&self, rows: u16, cols: u16) {
+        self.master
+            .lock()
+            .unwrap()
+            .resize(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        self.parser
+            .lock()
+            .unwrap()
+            .set_size(NonZeroU16::new(rows).unwrap(), NonZeroU16::new(cols).unwrap());
+        std::thread::sleep(Duration::from_millis(150));
     }
 
     fn screen(&self) -> String {
@@ -738,6 +761,176 @@ fn change_agent_and_sandbox_bridge() {
     h.quit();
     let state = std::fs::read_to_string(dir.join("data/aiparty/state.json")).unwrap();
     assert!(state.contains("\"profile\": \"boxed\""), "{state}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Write a fake agent (a python3 script) and a config with a `shell` profile
+/// and `name` running it. None if there is no python3.
+fn python_agent(dir: &std::path::Path, name: &str, script: &str, extra: &str) -> Option<()> {
+    let ok = std::process::Command::new("python3")
+        .arg("-c")
+        .arg("")
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        eprintln!("skipped: python3 is not available");
+        return None;
+    }
+    let agent = dir.join(name);
+    std::fs::write(&agent, format!("#!/usr/bin/env python3\n{script}")).unwrap();
+    std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(dir.join("cfg/aiparty")).unwrap();
+    std::fs::write(
+        dir.join("cfg/aiparty/config.toml"),
+        format!(
+            "[[profile]]\nname = \"shell\"\ncommand = \"\"\n\n[[profile]]\nname = \"{name}\"\ncommand = \"{}\"\nbriefing = \"none\"\n{extra}",
+            agent.display()
+        ),
+    )
+    .unwrap();
+    Some(())
+}
+
+/// Switch the first tab to `agent` (Alt+A) and open a shell as tab 2 (shown).
+fn agent_and_shell(h: &Harness, agent: &str, ready: &str) {
+    h.wait_for(" default ", 5);
+    h.send(b"\x1ba");
+    h.wait_for("Change agent", 3);
+    h.text(agent);
+    h.send(ENTER);
+    h.wait_for(&format!("Restart 'shell' as {agent}?"), 3);
+    h.text("y");
+    h.wait_gone("Change agent", 3);
+    h.wait_for(ready, 5);
+    h.send(b"\x1bt");
+    h.wait_for("New tab", 3);
+    h.text("shell");
+    h.send(ENTER);
+    h.wait_gone("New tab", 3);
+}
+
+/// A raw-mode TUI agent with bracketed paste that loses the first Enter it
+/// gets after text, and prints each line it receives.
+const LOSSY_AGENT: &str = r#"
+import os, sys, tty
+tty.setraw(0)
+out = lambda b: os.write(1, b.replace(b"\n", b"\r\n"))
+out(b"\x1b[?2004hlossy ready\n")
+buf, line, paste, dropped = b"", b"", False, False
+while True:
+    d = os.read(0, 4096)
+    if not d:
+        break
+    buf += d
+    while buf:
+        if buf[:1] == b"\x1b" and len(buf) < 6:
+            break
+        if buf.startswith(b"\x1b[200~") or buf.startswith(b"\x1b[201~"):
+            paste, buf = buf[4:5] == b"0", buf[6:]
+            continue
+        c, buf = buf[:1], buf[1:]
+        if c == b"\r" and not paste:
+            if line and not dropped:
+                dropped = True
+                continue
+            out(b"got: " + line.replace(b"\r", b" | ") + b"\n")
+            line = b""
+        elif c == b"\x03":
+            sys.exit(0)
+        else:
+            line += c
+"#;
+
+#[test]
+fn lost_enter_is_pressed_again_and_drafts_are_spared() {
+    let dir = temp_dir("lossy");
+    if python_agent(&dir, "lossy", LOSSY_AGENT, "").is_none() {
+        return;
+    }
+    let h = Harness::start(&dir, &[]);
+    agent_and_shell(&h, "lossy", "lossy ready");
+
+    // The agent drops the first Enter: aiparty sees nothing happen and presses
+    // it again, so the message is still submitted, once.
+    h.text("aiparty send 1 ping-$((3*3))\r");
+    h.wait_for("queued", 3);
+    h.send(ALT_LEFT);
+    h.wait_for("ping-9", 10);
+    assert!(h.screen().contains("got: [aiparty] Message from"), "{}", h.screen());
+    assert_eq!(h.screen().matches("ping-9").count(), 1, "{}", h.screen());
+    h.send(ALT_RIGHT);
+    h.text("clear; aiparty messages\r");
+    h.wait_for("[delivered]", 5);
+
+    // Text the user typed into the agent (not submitted) is never sent along
+    // with a message: the message waits until the user submits it.
+    h.send(ALT_LEFT);
+    h.text("my-draft");
+    h.send(ALT_RIGHT);
+    h.text("clear; aiparty send 1 ping-$((4*4))\r");
+    h.wait_for("unsent text", 3);
+    h.send(ALT_LEFT);
+    std::thread::sleep(Duration::from_millis(4000));
+    assert!(!h.screen().contains("ping-16"), "{}", h.screen());
+    h.send(ENTER);
+    h.wait_for("got: my-draft", 3);
+    h.wait_for("ping-16", 10);
+    assert!(!h.screen().contains("my-draft | "), "{}", h.screen());
+
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An agent that prints the lines it gets, wrapped to the terminal's width
+/// like agent TUIs do, and redraws them all when the terminal is resized.
+const REWRAP_AGENT: &str = r#"
+import os, signal, sys, termios, textwrap
+a = termios.tcgetattr(0)
+a[3] &= ~termios.ECHO
+termios.tcsetattr(0, termios.TCSANOW, a)
+lines = ["rewrap ready"]
+def draw(*_):
+    w = os.get_terminal_size(1).columns - 2
+    out = "\x1b[2J\x1b[H"
+    for l in lines:
+        out += "\n".join(textwrap.wrap(l, w, subsequent_indent="  ") or [""]) + "\n"
+    sys.stdout.write(out)
+    sys.stdout.flush()
+signal.signal(signal.SIGWINCH, draw)
+draw()
+for l in sys.stdin:
+    lines.append(l.rstrip("\n"))
+    draw()
+"#;
+
+#[test]
+fn resize_does_not_run_bridge_blocks_again() {
+    let dir = temp_dir("rewrap");
+    if python_agent(&dir, "rewrap", REWRAP_AGENT, "sandboxed = true\n").is_none() {
+        return;
+    }
+    let h = Harness::start(&dir, &[]);
+    agent_and_shell(&h, "rewrap", "rewrap ready");
+
+    // One line at this width; after the resize it wraps differently.
+    h.send(ALT_LEFT);
+    h.text("[[aiparty send 2]] echo resized-$((6*6)) one two three four five six seven eight nine ten [[/aiparty]]\r");
+    h.send(ALT_RIGHT);
+    h.wait_for("resized-36 one", 10);
+    let runs = |h: &Harness| h.screen().matches("resized-36 one").count();
+    assert_eq!(runs(&h), 1, "{}", h.screen());
+
+    h.send(ALT_LEFT);
+    for (rows, cols) in [(ROWS, 70), (ROWS, 50), (ROWS, COLS)] {
+        h.resize(rows, cols);
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    h.wait_for("[[aiparty send 2]]", 3);
+    h.send(ALT_RIGHT);
+    std::thread::sleep(Duration::from_millis(3000));
+    assert_eq!(runs(&h), 1, "{}", h.screen());
+
+    h.quit();
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -118,7 +118,9 @@ Also: `aiparty tabs --json`, `aiparty send --no-enter …` (type it without pres
 (value from stdin).
 
 A message is **typed into the target tab once it is idle** (no output, no approval prompt, and you haven't typed in it
-for 2 s). Agents see it as `[aiparty] Message from tab "api" (claude, ~/src/api) — reply with: aiparty send "api" …`.
+for 2 s). It also waits while you have text typed in that tab that you haven't submitted, so it never gets sent along
+with your draft. aiparty checks that Enter was taken (pressing it again if not), and if a message can't be delivered,
+the sender is told. Agents see it as `[aiparty] Message from tab "api" (claude, ~/src/api) — reply with: aiparty send "api" …`.
 For plain shells the header is left out, so `aiparty send 2 "make test"` simply runs the command.
 
 **Agents learn about this automatically.** When a tab starts, aiparty briefs the agent: Claude Code gets the briefing

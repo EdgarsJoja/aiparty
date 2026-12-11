@@ -14,6 +14,50 @@ pub const USER_QUIET: Duration = Duration::from_secs(2);
 pub const DELIVERY_GAP: Duration = Duration::from_secs(3);
 /// Delay between pasting a message and pressing Enter.
 pub const ENTER_DELAY: Duration = Duration::from_millis(150);
+/// An Enter that made the tab print nothing within this time was lost.
+pub const ENTER_CONFIRM: Duration = Duration::from_secs(1);
+/// How many times Enter is pressed before giving up on a message.
+pub const ENTER_TRIES: u8 = 3;
+/// Warn about a message still waiting after this long.
+pub const STUCK_AFTER: Duration = Duration::from_secs(120);
+
+/// Enter still to press (and confirm) after pasting text into a tab.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingEnter {
+    /// When to press Enter (next).
+    pub at: Instant,
+    /// When Enter was last pressed; None = not yet.
+    pub sent_at: Option<Instant>,
+    /// Times Enter has been pressed.
+    pub tries: u8,
+    /// The message being submitted (None = the briefing).
+    pub msg: Option<u64>,
+}
+
+/// What to do about a pending Enter.
+#[derive(Debug, PartialEq, Eq)]
+pub enum EnterStep {
+    /// Nothing yet.
+    Wait,
+    /// Press Enter now.
+    Press,
+    /// The tab printed something after Enter: it was taken.
+    Confirmed,
+    /// Enter was pressed `ENTER_TRIES` times and nothing happened.
+    GiveUp,
+}
+
+/// Decide the next step for a pending Enter, given the tab's last output.
+pub fn enter_step(p: &PendingEnter, last_output: Option<Instant>, now: Instant) -> EnterStep {
+    match p.sent_at {
+        None if now >= p.at => EnterStep::Press,
+        None => EnterStep::Wait,
+        Some(sent) if last_output.is_some_and(|o| o > sent) => EnterStep::Confirmed,
+        Some(sent) if now.saturating_duration_since(sent) < ENTER_CONFIRM => EnterStep::Wait,
+        Some(_) if p.tries >= ENTER_TRIES => EnterStep::GiveUp,
+        Some(_) => EnterStep::Press,
+    }
+}
 
 /// How long to wait before pressing Enter after pasting `len` bytes: big
 /// pastes take agent TUIs longer to take in, and an early Enter gets lost.
@@ -25,6 +69,8 @@ pub fn enter_delay(len: usize) -> Duration {
 pub enum MsgState {
     Queued,
     AwaitingApproval,
+    /// Pasted into the tab; waiting for Enter to be taken.
+    InFlight,
     Delivered,
     Rejected,
     Failed(String),
@@ -32,13 +78,14 @@ pub enum MsgState {
 
 impl MsgState {
     pub fn is_pending(&self) -> bool {
-        matches!(self, MsgState::Queued | MsgState::AwaitingApproval)
+        matches!(self, MsgState::Queued | MsgState::AwaitingApproval | MsgState::InFlight)
     }
 
     pub fn describe(&self) -> String {
         match self {
             MsgState::Queued => "queued (delivered when the tab is idle)".into(),
             MsgState::AwaitingApproval => "waiting for the user's approval".into(),
+            MsgState::InFlight => "being typed in".into(),
             MsgState::Delivered => "delivered".into(),
             MsgState::Rejected => "rejected".into(),
             MsgState::Failed(r) => format!("failed: {r}"),
@@ -65,6 +112,21 @@ pub struct Message {
     pub state: MsgState,
     /// Deliver `body` exactly as is (results of bridge requests).
     pub raw: bool,
+    /// The user was told this message is stuck.
+    pub warned: bool,
+}
+
+/// Drop the oldest finished messages beyond `MAX_MESSAGES`. Pending ones are
+/// never dropped, even if that leaves more.
+pub fn trim_messages(messages: &mut Vec<Message>) {
+    let mut over = messages.len().saturating_sub(MAX_MESSAGES);
+    messages.retain(|m| {
+        if over > 0 && !m.state.is_pending() {
+            over -= 1;
+            return false;
+        }
+        true
+    });
 }
 
 pub fn needs_approval(global: bool, ws_override: Option<bool>, from_tab: bool) -> bool {
@@ -78,14 +140,19 @@ pub enum Readiness {
     Dead,
 }
 
+/// `draft`: the user typed text into the tab and hasn't submitted it.
 pub fn ready_to_deliver(
     status: AgentStatus,
     last_input: Option<Instant>,
     last_delivery: Option<Instant>,
+    draft: bool,
     now: Instant,
 ) -> Readiness {
     if matches!(status, AgentStatus::Exited(_) | AgentStatus::Stopped) {
         return Readiness::Dead;
+    }
+    if draft {
+        return Readiness::Wait;
     }
     let quiet = |t: Option<Instant>, d: Duration| t.is_none_or(|t| now.saturating_duration_since(t) >= d);
     if status == AgentStatus::Idle && quiet(last_input, USER_QUIET) && quiet(last_delivery, DELIVERY_GAP) {
@@ -97,8 +164,10 @@ pub fn ready_to_deliver(
 
 /// Resolve a tab reference (1-based number, exact title, or unique title
 /// prefix) against `titles` (in tab order). Returns the index.
+/// Whitespace in a title is compared loosely: runs of it count as one space.
 pub fn resolve_tab(titles: &[String], query: &str) -> Result<usize, String> {
-    let q = query.trim();
+    let q = &squash_ws(query);
+    let norm: Vec<String> = titles.iter().map(|t| squash_ws(t)).collect();
     let list = || {
         titles
             .iter()
@@ -116,7 +185,7 @@ pub fn resolve_tab(titles: &[String], query: &str) -> Result<usize, String> {
         }
         return Err(format!("there is no tab {n}; tabs: {}", list()));
     }
-    let exact: Vec<usize> = (0..titles.len()).filter(|&i| titles[i] == q).collect();
+    let exact: Vec<usize> = (0..titles.len()).filter(|&i| &norm[i] == q).collect();
     match exact.len() {
         1 => return Ok(exact[0]),
         n if n > 1 => {
@@ -126,13 +195,18 @@ pub fn resolve_tab(titles: &[String], query: &str) -> Result<usize, String> {
     }
     let lq = q.to_lowercase();
     let prefix: Vec<usize> = (0..titles.len())
-        .filter(|&i| titles[i].to_lowercase().starts_with(&lq))
+        .filter(|&i| norm[i].to_lowercase().starts_with(&lq))
         .collect();
     match prefix.len() {
         1 => Ok(prefix[0]),
         0 => Err(format!("no tab named '{q}'; tabs: {}", list())),
         _ => Err(format!("'{q}' is ambiguous; tabs: {}", list())),
     }
+}
+
+/// Trim, and turn every run of whitespace into one space.
+fn squash_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The text typed into the receiving tab.
@@ -142,11 +216,13 @@ pub fn format_delivery(header: bool, bridge: bool, m: &Message) -> String {
     if !header || m.raw {
         return body;
     }
+    // The hint names the block markers apart, so however the receiving TUI
+    // wraps this line, no runnable block appears.
     let reply = match (&m.reply_to, bridge) {
         (Some(t), false) => format!(
-            " — reply with: aiparty send \"{t}\" \"<message>\" (or a [[aiparty send \"{t}\"]] … [[/aiparty]] block if you can't run commands)"
+            " — reply with: aiparty send \"{t}\" \"<message>\" (if you can't run commands, write a send block to \"{t}\" instead)"
         ),
-        (Some(t), true) => format!(" — reply with a [[aiparty send \"{t}\"]] … [[/aiparty]] block"),
+        (Some(t), true) => format!(" — reply with a send block to \"{t}\""),
         (None, _) => String::new(),
     };
     format!("[aiparty] Message from {}{reply}:\n{body}", m.from_label)
@@ -169,6 +245,35 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     }
 }
 
+/// The size of the user's unsent text in a tab after they press `key` there.
+/// A guess (cursor moves and word deletes aren't followed), erring towards
+/// "there is text": a message typed into it would be sent along with it.
+pub fn draft_after(len: usize, key: &ratatui::crossterm::event::KeyEvent) -> usize {
+    use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    match key.code {
+        KeyCode::Enter if !shift && !alt && !ctrl => 0,
+        KeyCode::Char('c' | 'u') if ctrl => 0,
+        KeyCode::Char(_) if !ctrl && !alt => len + 1,
+        KeyCode::Backspace => len.saturating_sub(1),
+        _ => len,
+    }
+}
+
+/// Why a queued message for a tab in `status` isn't delivered yet (None: it
+/// is about to be).
+pub fn wait_reason(title: &str, status: AgentStatus, draft: bool) -> Option<String> {
+    if draft {
+        Some(format!("{title} has unsent text the user typed"))
+    } else if status == AgentStatus::Idle {
+        None
+    } else {
+        Some(format!("{title} is {}", status_name(status)))
+    }
+}
+
 pub fn status_name(s: AgentStatus) -> String {
     match s {
         AgentStatus::Starting => "starting".into(),
@@ -187,10 +292,11 @@ pub fn briefing(workspace: &str, title: &str) -> String {
 in workspace \"{workspace}\". Other tabs in this workspace run other agents or shells, possibly in other folders. \
 You can collaborate with them through the `aiparty` command in your shell:
 - aiparty tabs — list the tabs (number, title, agent, folder, status)
-- aiparty send <tab> \"<message>\" — message another tab (by number or title); it is delivered when that tab is idle
-- aiparty read <tab> --lines 40 — show the end of another tab's screen
+- aiparty send \"<tab>\" \"<message>\" — message another tab (by number or title; quote a title that has spaces); \
+it is delivered when that tab is idle
+- aiparty read \"<tab>\" --lines 40 — show the end of another tab's screen
 - aiparty note set <key> \"<value>\" / aiparty note get <key> / aiparty note list — notes shared by the whole workspace
-- aiparty wait <tab> — wait until another tab is idle
+- aiparty wait \"<tab>\" — wait until another tab is idle
 - aiparty messages — recent messages in this workspace
 Messages from other tabs arrive as user input starting with \"[aiparty] Message from\"; answer them with aiparty send. \
 Use this when coordinating helps (handing off work, sharing findings, asking another agent about its part).
@@ -253,12 +359,21 @@ fn unquote(s: &str) -> String {
     s.trim().trim_matches(|c| c == '"' || c == '\'').trim().to_string()
 }
 
+/// Identifies a block regardless of whitespace: agent TUIs wrap text
+/// themselves, so after a resize the same block shows with other line breaks.
 fn hash_block(head: &str, body: &str) -> u64 {
     use std::hash::{Hash, Hasher};
+    let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    head.hash(&mut h);
-    body.hash(&mut h);
+    squash(head).hash(&mut h);
+    0u8.hash(&mut h);
+    squash(body).hash(&mut h);
     h.finish()
+}
+
+/// A body copied from the instructions (`[[aiparty send x]] … [[/aiparty]]`).
+fn is_placeholder(body: &str) -> bool {
+    matches!(body.trim(), "…" | "..." | "your message")
 }
 
 /// The command line without a trailing ` #tag`, which agents add to make a
@@ -305,7 +420,7 @@ fn bridge_op(head: &str, body: Option<&str>) -> Option<crate::ipc::Op> {
                 "list" => Op::NoteList,
                 "get" if !key.is_empty() => Op::NoteGet { key },
                 "rm" if !key.is_empty() => Op::NoteRm { key },
-                "set" if !key.is_empty() => Op::NoteSet {
+                "set" if !key.is_empty() && !is_placeholder(body?) => Op::NoteSet {
                     key,
                     value: body?.to_string(),
                 },
@@ -314,7 +429,7 @@ fn bridge_op(head: &str, body: Option<&str>) -> Option<crate::ipc::Op> {
         }
         "send" => {
             let body = body?.trim().to_string();
-            if rest.is_empty() || body.is_empty() {
+            if rest.is_empty() || body.is_empty() || is_placeholder(&body) {
                 return None;
             }
             if rest == "all" {
@@ -429,6 +544,20 @@ mod tests {
         assert!(resolve_tab(&t, "shell").unwrap_err().contains("matches 2 tabs"));
         assert!(resolve_tab(&t, "x").unwrap_err().contains("no tab named"));
         assert!(resolve_tab(&t, "we").unwrap_err().contains("ambiguous"));
+        // Titles with spaces; whitespace runs compare as one space.
+        let t = titles(&["api", "my tab", "code  review", " pad "]);
+        assert_eq!(resolve_tab(&t, "my tab"), Ok(1));
+        assert_eq!(resolve_tab(&t, "  my   tab "), Ok(1));
+        assert_eq!(resolve_tab(&t, "MY T"), Ok(1));
+        assert_eq!(resolve_tab(&t, "code review"), Ok(2));
+        assert_eq!(resolve_tab(&t, "code  review"), Ok(2));
+        assert_eq!(resolve_tab(&t, "pad"), Ok(3));
+        // A bridge block names such a tab without quotes.
+        let r = parse_bridge_blocks("[[aiparty send code  review]]\nhi\n[[/aiparty]]");
+        match &r[0].op {
+            crate::ipc::Op::Send { to, .. } => assert_eq!(resolve_tab(&t, &to[0]), Ok(2)),
+            o => panic!("{o:?}"),
+        }
     }
 
     #[test]
@@ -446,24 +575,45 @@ mod tests {
         let now = Instant::now() + Duration::from_secs(60);
         let long_ago = Some(now - Duration::from_secs(30));
         let recent = Some(now - Duration::from_millis(500));
-        assert_eq!(ready_to_deliver(AgentStatus::Idle, None, None, now), Readiness::Ready);
         assert_eq!(
-            ready_to_deliver(AgentStatus::Idle, long_ago, long_ago, now),
+            ready_to_deliver(AgentStatus::Idle, None, None, false, now),
             Readiness::Ready
         );
-        assert_eq!(ready_to_deliver(AgentStatus::Working, None, None, now), Readiness::Wait);
         assert_eq!(
-            ready_to_deliver(AgentStatus::NeedsInput, None, None, now),
+            ready_to_deliver(AgentStatus::Idle, long_ago, long_ago, false, now),
+            Readiness::Ready
+        );
+        assert_eq!(
+            ready_to_deliver(AgentStatus::Working, None, None, false, now),
             Readiness::Wait
         );
         assert_eq!(
-            ready_to_deliver(AgentStatus::Starting, None, None, now),
+            ready_to_deliver(AgentStatus::NeedsInput, None, None, false, now),
             Readiness::Wait
         );
-        assert_eq!(ready_to_deliver(AgentStatus::Idle, recent, None, now), Readiness::Wait);
-        assert_eq!(ready_to_deliver(AgentStatus::Idle, None, recent, now), Readiness::Wait);
         assert_eq!(
-            ready_to_deliver(AgentStatus::Exited(0), None, None, now),
+            ready_to_deliver(AgentStatus::Starting, None, None, false, now),
+            Readiness::Wait
+        );
+        assert_eq!(
+            ready_to_deliver(AgentStatus::Idle, recent, None, false, now),
+            Readiness::Wait
+        );
+        assert_eq!(
+            ready_to_deliver(AgentStatus::Idle, None, recent, false, now),
+            Readiness::Wait
+        );
+        // Never type into text the user is writing.
+        assert_eq!(
+            ready_to_deliver(AgentStatus::Idle, None, None, true, now),
+            Readiness::Wait
+        );
+        assert_eq!(
+            ready_to_deliver(AgentStatus::Exited(0), None, None, true, now),
+            Readiness::Dead
+        );
+        assert_eq!(
+            ready_to_deliver(AgentStatus::Exited(0), None, None, false, now),
             Readiness::Dead
         );
     }
@@ -483,13 +633,29 @@ mod tests {
             created: 0,
             state: MsgState::Queued,
             raw: false,
+            warned: false,
         };
         let text = format_delivery(true, false, &m);
         assert!(text.starts_with("[aiparty] Message from tab \"api\""));
         assert!(text.contains("aiparty send \"api\""));
         assert!(text.ends_with("line1\nline2"));
         assert_eq!(format_delivery(false, false, &m), "line1\nline2");
-        assert!(format_delivery(true, true, &m).contains("[[aiparty send \"api\"]]"));
+        assert!(format_delivery(true, true, &m).contains("send block to \"api\""));
+        // However the receiving TUI wraps the header, it holds no runnable block.
+        for text in [format_delivery(true, false, &m), format_delivery(true, true, &m)] {
+            let words: Vec<&str> = text.lines().next().unwrap().split(' ').collect();
+            for cut in 0..words.len() {
+                for end in cut..words.len() {
+                    let wrapped = format!(
+                        "{}\n{}\n{}",
+                        words[..cut].join(" "),
+                        words[cut..=end].join(" "),
+                        words[end + 1..].join(" ")
+                    );
+                    assert!(parse_bridge_blocks(&wrapped).is_empty(), "{wrapped}");
+                }
+            }
+        }
         assert_eq!(paste_bytes("a\nb", false), b"a\rb");
         assert_eq!(paste_bytes("a\nb", true), b"\x1b[200~a\rb\x1b[201~");
     }
@@ -524,6 +690,60 @@ mod tests {
         assert_eq!(enter_delay(10), ENTER_DELAY);
         assert!(enter_delay(8 * 1024) > ENTER_DELAY);
         assert_eq!(enter_delay(1 << 20), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn follows_the_users_draft() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let k = |c, m| KeyEvent::new(c, m);
+        let none = KeyModifiers::NONE;
+        let typed = "hi".chars().fold(0, |n, c| draft_after(n, &k(KeyCode::Char(c), none)));
+        assert_eq!(typed, 2);
+        assert_eq!(draft_after(typed, &k(KeyCode::Backspace, none)), 1);
+        assert_eq!(draft_after(1, &k(KeyCode::Backspace, none)), 0);
+        assert_eq!(draft_after(0, &k(KeyCode::Backspace, none)), 0);
+        assert_eq!(draft_after(typed, &k(KeyCode::Enter, none)), 0);
+        assert_eq!(draft_after(typed, &k(KeyCode::Enter, KeyModifiers::SHIFT)), 2);
+        assert_eq!(draft_after(typed, &k(KeyCode::Char('c'), KeyModifiers::CONTROL)), 0);
+        assert_eq!(draft_after(0, &k(KeyCode::Up, none)), 0);
+    }
+
+    #[test]
+    fn enter_is_confirmed_or_retried() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut p = PendingEnter {
+            at: ms(150),
+            sent_at: None,
+            tries: 0,
+            msg: Some(1),
+        };
+        assert_eq!(enter_step(&p, Some(ms(100)), ms(100)), EnterStep::Wait);
+        assert_eq!(enter_step(&p, Some(ms(100)), ms(150)), EnterStep::Press);
+        p.sent_at = Some(ms(150));
+        p.tries = 1;
+        // Output from before Enter (the paste's echo) doesn't confirm it.
+        assert_eq!(enter_step(&p, Some(ms(100)), ms(500)), EnterStep::Wait);
+        assert_eq!(enter_step(&p, Some(ms(200)), ms(300)), EnterStep::Confirmed);
+        assert_eq!(enter_step(&p, Some(ms(100)), ms(1200)), EnterStep::Press);
+        p.tries = ENTER_TRIES;
+        assert_eq!(enter_step(&p, None, ms(1200)), EnterStep::GiveUp);
+    }
+
+    #[test]
+    fn wrapping_does_not_change_a_block() {
+        let forms = [
+            "[[aiparty send 2]] please regenerate the api client now [[/aiparty]]",
+            "[[aiparty send 2]] please regenerate the\n  api client now [[/aiparty]]",
+            "[[aiparty send 2]]\nplease regenerate\nthe api client\nnow\n[[/aiparty]]",
+            "⏺ [[aiparty send 2]]\n  please regenerate the api client now\n  [[/aiparty]]",
+        ];
+        let hashes: Vec<u64> = forms.iter().map(|f| parse_bridge_blocks(f)[0].hash).collect();
+        assert!(hashes.iter().all(|h| *h == hashes[0]), "{hashes:?}");
+        // Placeholders copied from the instructions never run.
+        assert!(parse_bridge_blocks("[[aiparty send 2]] … [[/aiparty]]").is_empty());
+        assert!(parse_bridge_blocks("[[aiparty note set k]]\n...\n[[/aiparty]]").is_empty());
+        assert_eq!(parse_bridge_blocks("[[aiparty note set k]]\nv\n[[/aiparty]]").len(), 1);
     }
 
     #[test]

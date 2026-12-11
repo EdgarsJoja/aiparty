@@ -17,7 +17,7 @@ use crate::config::{BriefingMode, Config};
 use crate::event::{AppEvent, TabId, spawn_input_thread};
 use crate::ipc::{self, Op, Response};
 use crate::keymap::{Keymap, key_to_bytes};
-use crate::messaging::{self, Message, MsgState, Readiness};
+use crate::messaging::{self, EnterStep, Message, MsgState, PendingEnter, Readiness};
 use crate::model::{Tab, Workspace, ago};
 use crate::notify::{Level, Notifier, NotifyKind, Request};
 use crate::persistence::{self, SavedState};
@@ -359,7 +359,8 @@ impl App {
 
         // Tell the agent how to collaborate with the other tabs.
         tab.briefing_pending = None;
-        tab.pending_enter_at = None;
+        tab.pending_enter = None;
+        tab.draft = 0;
         tab.seen_cwd = None;
         tab.bridge_seen.clear();
         let m = &self.cfg.messaging;
@@ -499,7 +500,8 @@ impl App {
             tab.session = None; // drop kills the process
             tab.status = AgentStatus::Stopped;
             tab.working_since = None;
-            tab.pending_enter_at = None;
+            tab.pending_enter = None;
+            tab.draft = 0;
             tab.detected = None;
             tab.attention = false;
             ids.push(tab.id);
@@ -869,6 +871,7 @@ impl App {
         s.write(&bytes);
         tab.last_input = Some(Instant::now());
         tab.attention = false;
+        tab.draft = messaging::draft_after(tab.draft, key);
     }
 
     fn on_paste(&mut self, text: &str) {
@@ -916,6 +919,7 @@ impl App {
         }
         if let Some(t) = self.ws_mut().active_mut() {
             t.last_input = Some(Instant::now());
+            t.draft += text.chars().count().max(1);
         }
     }
 
@@ -1253,13 +1257,11 @@ impl App {
             created: crate::model::now_unix(),
             state: state.clone(),
             raw: false,
+            warned: false,
         };
         let ws = &mut self.workspaces[wi];
         ws.messages.push(msg);
-        while ws.messages.len() > messaging::MAX_MESSAGES {
-            let i = ws.messages.iter().position(|m| !m.state.is_pending()).unwrap_or(0);
-            ws.messages.remove(i);
-        }
+        messaging::trim_messages(&mut ws.messages);
         if state == MsgState::AwaitingApproval {
             let who = reply_to.unwrap_or_else(|| "?".into());
             let hint = self.keymap.hint(Action::MessageBoard);
@@ -1406,7 +1408,9 @@ impl App {
             created: crate::model::now_unix(),
             state: MsgState::Queued,
             raw: true,
+            warned: false,
         });
+        messaging::trim_messages(&mut ws.messages);
         self.dirty = true;
     }
 
@@ -1461,9 +1465,10 @@ impl App {
         changed
     }
 
-    /// Paste due briefings/messages into idle tabs and press Enter after them.
+    /// Paste due briefings/messages into idle tabs, press Enter after them and
+    /// check that Enter was taken (pressing it again if not).
     fn deliver_messages(&mut self, now: Instant) -> bool {
-        fn paste(tab: &mut Tab, text: &str, enter: bool, now: Instant) {
+        fn paste(tab: &mut Tab, text: &str, enter: bool, msg: Option<u64>, now: Instant) {
             if let Some(s) = &tab.session {
                 s.write(&messaging::paste_bytes(text, s.bracketed_paste()));
             }
@@ -1473,7 +1478,12 @@ impl App {
                 tab.bridge_seen.insert(b.hash);
             }
             if enter {
-                tab.pending_enter_at = Some(now + messaging::enter_delay(text.len()));
+                tab.pending_enter = Some(PendingEnter {
+                    at: now + messaging::enter_delay(text.len()),
+                    sent_at: None,
+                    tries: 0,
+                    msg,
+                });
             }
         }
         let headers: HashMap<String, (bool, bool)> = self
@@ -1483,27 +1493,79 @@ impl App {
             .map(|p| (p.name.clone(), (p.message_header(), p.sandboxed)))
             .collect();
         let toast_on_delivery = self.cfg.messaging.toast_on_delivery;
+        let now_unix = crate::model::now_unix();
         let mut delivered: Vec<(String, String)> = vec![];
+        // (workspace, sender, target title, reason)
+        let mut failed: Vec<(usize, Option<TabId>, String, String)> = vec![];
+        let mut stuck: Vec<(String, String, String)> = vec![];
         let mut changed = false;
 
-        for ws in self.workspaces.iter_mut().filter(|w| w.started) {
+        for (wi, ws) in self.workspaces.iter_mut().enumerate().filter(|(_, w)| w.started) {
+            // Messages whose Enter was taken (Ok) or never was (Err).
+            let mut submitted: HashMap<u64, Result<(), String>> = HashMap::new();
             for tab in ws.tabs.iter_mut() {
-                if tab.pending_enter_at.is_some_and(|t| now >= t) {
-                    if let Some(s) = &tab.session {
-                        s.write(b"\r");
+                if let Some(p) = &mut tab.pending_enter {
+                    let last_output = tab.session.as_ref().and_then(|s| s.last_output());
+                    match messaging::enter_step(p, last_output, now) {
+                        EnterStep::Wait => {}
+                        EnterStep::Press => {
+                            if p.tries > 0 {
+                                tracing::info!("tab {}: Enter after a paste wasn't taken, pressing it again", tab.id);
+                            }
+                            if let Some(s) = &tab.session {
+                                s.write(b"\r");
+                            }
+                            p.sent_at = Some(now);
+                            p.tries += 1;
+                        }
+                        EnterStep::Confirmed => {
+                            if let Some(id) = p.msg {
+                                submitted.insert(id, Ok(()));
+                            }
+                            tab.pending_enter = None;
+                        }
+                        EnterStep::GiveUp => {
+                            tracing::warn!("tab {}: pasted text was never submitted", tab.id);
+                            if let Some(id) = p.msg {
+                                submitted.insert(id, Err("it was typed in, but Enter wasn't taken".into()));
+                            }
+                            tab.pending_enter = None;
+                        }
                     }
-                    tab.pending_enter_at = None;
                 }
-                let ready = messaging::ready_to_deliver(tab.status, tab.last_input, tab.last_delivery, now);
-                if tab.briefing_pending.is_some() && tab.pending_enter_at.is_none() && ready == Readiness::Ready {
+                let ready =
+                    messaging::ready_to_deliver(tab.status, tab.last_input, tab.last_delivery, tab.draft > 0, now);
+                if tab.briefing_pending.is_some() && tab.pending_enter.is_none() && ready == Readiness::Ready {
                     let text = tab.briefing_pending.take().unwrap_or_default();
-                    paste(tab, &text, true, now);
+                    paste(tab, &text, true, None, now);
                 }
+            }
+            for m in ws.messages.iter_mut().filter(|m| m.state == MsgState::InFlight) {
+                let outcome = submitted.remove(&m.id).or_else(|| {
+                    // Still being submitted, unless the tab dropped it (restart, stop, close).
+                    let mine = ws
+                        .tabs
+                        .iter()
+                        .any(|t| t.pending_enter.as_ref().is_some_and(|p| p.msg == Some(m.id)));
+                    (!mine).then(|| Err("the tab restarted before it was submitted".into()))
+                });
+                match outcome {
+                    Some(Ok(())) => {
+                        m.state = MsgState::Delivered;
+                        delivered.push((m.reply_to.clone().unwrap_or_else(|| "you".into()), m.to_label.clone()));
+                    }
+                    Some(Err(e)) => {
+                        failed.push((wi, m.from, m.to_label.clone(), e.clone()));
+                        m.state = MsgState::Failed(e);
+                    }
+                    None => continue,
+                }
+                changed = true;
             }
             let mut busy: HashSet<TabId> = ws
                 .tabs
                 .iter()
-                .filter(|t| t.pending_enter_at.is_some())
+                .filter(|t| t.pending_enter.is_some())
                 .map(|t| t.id)
                 .collect();
             for m in ws.messages.iter_mut().filter(|m| m.state == MsgState::Queued) {
@@ -1511,23 +1573,44 @@ impl App {
                     continue;
                 }
                 let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == m.to) else {
-                    m.state = MsgState::Failed("the tab was closed".into());
+                    let e = "the tab was closed".to_string();
+                    failed.push((wi, m.from, m.to_label.clone(), e.clone()));
+                    m.state = MsgState::Failed(e);
                     changed = true;
                     continue;
                 };
-                let ready = messaging::ready_to_deliver(tab.status, tab.last_input, tab.last_delivery, now);
+                let draft = tab.draft > 0;
+                let ready = messaging::ready_to_deliver(tab.status, tab.last_input, tab.last_delivery, draft, now);
                 if ready == Readiness::Dead || tab.session.is_none() {
-                    m.state = MsgState::Failed("the tab's process has exited".into());
+                    let e = "the tab's process has exited".to_string();
+                    failed.push((wi, m.from, m.to_label.clone(), e.clone()));
+                    m.state = MsgState::Failed(e);
                     changed = true;
                     continue;
                 }
                 if ready == Readiness::Ready || m.immediate {
                     let (header, bridge) = headers.get(tab.effective_profile()).copied().unwrap_or((true, false));
-                    paste(tab, &messaging::format_delivery(header, bridge, m), m.enter, now);
-                    m.state = MsgState::Delivered;
+                    paste(
+                        tab,
+                        &messaging::format_delivery(header, bridge, m),
+                        m.enter,
+                        Some(m.id),
+                        now,
+                    );
+                    if m.enter {
+                        m.state = MsgState::InFlight;
+                    } else {
+                        m.state = MsgState::Delivered;
+                        delivered.push((m.reply_to.clone().unwrap_or_else(|| "you".into()), m.to_label.clone()));
+                    }
                     busy.insert(m.to);
                     changed = true;
-                    delivered.push((m.reply_to.clone().unwrap_or_else(|| "you".into()), m.to_label.clone()));
+                } else if !m.warned && now_unix.saturating_sub(m.created) >= messaging::STUCK_AFTER.as_secs() {
+                    m.warned = true;
+                    let from = m.reply_to.clone().unwrap_or_else(|| "you".into());
+                    let why = messaging::wait_reason(&tab.title, tab.status, draft)
+                        .unwrap_or_else(|| format!("{} is busy", tab.title));
+                    stuck.push((from, m.to_label.clone(), why));
                 }
             }
         }
@@ -1536,6 +1619,32 @@ impl App {
                 self.notifier
                     .toast("Message delivered", &format!("{from} → {to}"), Level::Success);
             }
+        }
+        for (from, to, why) in stuck {
+            self.notifier.toast(
+                "Message still waiting",
+                &format!("{from} → {to}: {why}"),
+                Level::Warning,
+            );
+        }
+        for (wi, from, to, why) in failed {
+            let who = from
+                .and_then(|id| self.workspaces[wi].tabs.iter().find(|t| t.id == id))
+                .map(|t| t.title.clone());
+            self.notifier.toast(
+                "Message not delivered",
+                &format!("{} → {to}: {why}", who.as_deref().unwrap_or("you")),
+                Level::Error,
+            );
+            // Tell the sending agent, so it doesn't wait for an answer.
+            if let (Some(id), Some(_)) = (from, who) {
+                self.enqueue_result(
+                    wi,
+                    id,
+                    format!("[aiparty] Your message to \"{to}\" was not delivered: {why}"),
+                );
+            }
+            changed = true;
         }
         changed
     }
@@ -1552,7 +1661,7 @@ impl App {
             AgentStatus::Idle | AgentStatus::NeedsInput | AgentStatus::Exited(_) | AgentStatus::Stopped
         );
         let recently_fed =
-            t.pending_enter_at.is_some() || t.last_delivery.is_some_and(|d| d.elapsed() < messaging::DELIVERY_GAP);
+            t.pending_enter.is_some() || t.last_delivery.is_some_and(|d| d.elapsed() < messaging::DELIVERY_GAP);
         (settled && !recently_fed && ws.pending_for(target) == 0)
             .then(|| format!("{} is {}", t.title, messaging::status_name(t.status)))
     }
@@ -1585,7 +1694,18 @@ impl App {
         let r = match req.op {
             Op::Tabs => {
                 let ws = &self.workspaces[wi];
-                let w = titles.iter().map(|t| t.chars().count()).max().unwrap_or(5).max(5);
+                // Quote titles with spaces so it's clear where they end.
+                let shown: Vec<String> = titles
+                    .iter()
+                    .map(|t| {
+                        if t.contains(char::is_whitespace) {
+                            format!("\"{t}\"")
+                        } else {
+                            t.clone()
+                        }
+                    })
+                    .collect();
+                let w = shown.iter().map(|t| t.chars().count()).max().unwrap_or(5).max(5);
                 let mut lines = vec![format!("workspace \"{}\" ({})", ws.name, tildify(&ws.root_dir))];
                 let mut data = vec![];
                 for (i, t) in ws.tabs.iter().enumerate() {
@@ -1594,7 +1714,7 @@ impl App {
                     lines.push(format!(
                         "{:>3}  {:<w$}  {:<8} {:<12} {}{you}",
                         i + 1,
-                        t.title,
+                        shown[i],
                         t.effective_profile(),
                         status,
                         tildify(&t.cwd)
@@ -1658,7 +1778,12 @@ impl App {
                 for i in targets {
                     let to_id = self.workspaces[wi].tabs[i].id;
                     let st = self.enqueue_message(wi, Some(req.caller_tab), to_id, body.clone(), enter, false);
-                    out.push(format!("→ {} {}: {}", i + 1, titles[i], st.describe()));
+                    let why = (st == MsgState::Queued)
+                        .then(|| self.workspaces[wi].wait_reason(to_id))
+                        .flatten()
+                        .map(|w| format!(" — now {w}"))
+                        .unwrap_or_default();
+                    out.push(format!("→ {} {}: {}{why}", i + 1, titles[i], st.describe()));
                 }
                 Response::ok(out.join("\n"))
             }
