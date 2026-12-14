@@ -22,6 +22,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
         Some(Mode::Settings(_)) => ("SETTINGS", t.info),
         Some(Mode::Palette(_)) => ("PALETTE", t.info),
         Some(Mode::Help(_)) => ("HELP", t.info),
+        Some(Mode::Notifications(_)) => ("NOTIFICATIONS", t.info),
         Some(_) => ("DIALOG", t.info),
         None if app.passthrough => ("PASSTHROUGH", t.warning),
         None if scrolled => ("SCROLL", t.info),
@@ -34,6 +35,13 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
     )];
     if app.notifier.dnd {
         left.push(Span::styled(" DND ", Style::new().bg(t.error).fg(t.on(t.error)).bold()));
+    }
+    if app.notifier.unread > 0 {
+        let key = first(&app.keymap.hint(Action::NotificationLog));
+        left.push(Span::styled(
+            format!(" {} new · {key} ", app.notifier.unread),
+            Style::new().bg(t.info).fg(t.on(t.info)).bold(),
+        ));
     }
     let approve = app.ws().awaiting_approval();
     if approve > 0 {

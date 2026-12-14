@@ -71,6 +71,7 @@ The screenshots come from a scripted session of the real binary (`make screensho
 | Alt+P | command palette (actions, workspaces, tabs, themes) |
 | Alt+N | jump to the next tab that needs input |
 | Alt+B | message board (messages between tabs, approvals, shared notes) |
+| Alt+L | notification log (past toasts and agent alerts, incl. ones held back by DND) |
 | Alt+X | send a message to other tabs |
 | Alt+A | change the agent of this tab (restarts it in its current folder) |
 | Alt+S | settings (Alt+, also works if your terminal passes it through) |

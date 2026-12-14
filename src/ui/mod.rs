@@ -4,6 +4,7 @@ pub mod dir_picker;
 pub mod help;
 pub mod input;
 pub mod manager;
+pub mod notifications;
 pub mod overview;
 pub mod palette;
 pub mod settings;
@@ -13,8 +14,9 @@ pub mod terminal_view;
 pub mod toast;
 
 use ratatui::Frame;
+use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding};
 
@@ -149,6 +151,7 @@ pub fn render(f: &mut Frame, app: &App) {
         statusbar::render(f, app, s);
     }
     for mode in &app.modes {
+        dim_backdrop(f.buffer_mut(), &app.theme, app.cfg.appearance.backdrop_dim);
         match mode {
             Mode::Manager(s) => manager::render(f, app, s),
             Mode::Settings(s) => settings::render(f, app, s),
@@ -164,9 +167,65 @@ pub fn render(f: &mut Frame, app: &App) {
             Mode::Compose(s) => dialogs::render_compose(f, app, s),
             Mode::ChangeAgent(s) => dialogs::render_change_agent(f, app, s),
             Mode::Overview(s) => overview::render(f, app, s),
+            Mode::Notifications(s) => notifications::render(f, app, s),
         }
     }
     toast::render(f, app);
+}
+
+/// RGB value of any colour that can end up in the buffer, so it can be blended.
+fn resolve_rgb(c: Color, t: &Theme, default: Color) -> (u8, u8, u8) {
+    let ansi = |i: usize| resolve_rgb(t.ansi[i], t, Color::Rgb(128, 128, 128));
+    match c {
+        Color::Rgb(r, g, b) => (r, g, b),
+        Color::Reset => resolve_rgb(default, t, Color::Rgb(128, 128, 128)),
+        Color::Indexed(i) if i < 16 => ansi(i as usize),
+        Color::Indexed(i) if i < 232 => {
+            const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+            let i = i as usize - 16;
+            (LEVELS[i / 36], LEVELS[(i / 6) % 6], LEVELS[i % 6])
+        }
+        Color::Indexed(i) => {
+            let v = 8 + 10 * (i - 232);
+            (v, v, v)
+        }
+        Color::Black => ansi(0),
+        Color::Red => ansi(1),
+        Color::Green => ansi(2),
+        Color::Yellow => ansi(3),
+        Color::Blue => ansi(4),
+        Color::Magenta => ansi(5),
+        Color::Cyan => ansi(6),
+        Color::Gray => ansi(7),
+        Color::DarkGray => ansi(8),
+        Color::LightRed => ansi(9),
+        Color::LightGreen => ansi(10),
+        Color::LightYellow => ansi(11),
+        Color::LightBlue => ansi(12),
+        Color::LightMagenta => ansi(13),
+        Color::LightCyan => ansi(14),
+        Color::White => ansi(15),
+    }
+}
+
+/// Darken everything already drawn by `percent`, so a popup drawn next stands out.
+pub fn dim_backdrop(buf: &mut Buffer, t: &Theme, percent: u8) {
+    if percent == 0 {
+        return;
+    }
+    let keep = 1.0 - (percent.min(100) as f64 / 100.0);
+    let darken = |(r, g, b): (u8, u8, u8)| {
+        let m = |v: u8| (v as f64 * keep).round() as u8;
+        Color::Rgb(m(r), m(g), m(b))
+    };
+    let area = buf.area;
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            let cell = &mut buf[(x, y)];
+            cell.fg = darken(resolve_rgb(cell.fg, t, t.fg));
+            cell.bg = darken(resolve_rgb(cell.bg, t, t.bg));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -181,5 +240,18 @@ mod tests {
         assert_eq!(l.pane_inner.height, 20);
         let l = main_layout(Rect::new(0, 0, 80, 24), false);
         assert_eq!(l.pane_inner.height, 21);
+    }
+
+    #[test]
+    fn backdrop_dims_colours() {
+        let t = crate::theme::builtin().remove(0);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 2, 1));
+        buf[(0, 0)].set_fg(Color::Rgb(200, 100, 0)).set_bg(Color::Indexed(231));
+        dim_backdrop(&mut buf, &t, 50);
+        assert_eq!(buf[(0, 0)].fg, Color::Rgb(100, 50, 0));
+        assert_eq!(buf[(0, 0)].bg, Color::Rgb(128, 128, 128));
+        let mut buf2 = Buffer::empty(Rect::new(0, 0, 1, 1));
+        dim_backdrop(&mut buf2, &t, 0);
+        assert_eq!(buf2[(0, 0)].fg, Color::Reset);
     }
 }

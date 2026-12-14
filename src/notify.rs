@@ -1,6 +1,6 @@
 //! Notifications: decides whether/where to notify, with cooldown and DND.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::config::NotificationConfig;
@@ -34,6 +34,21 @@ pub struct Toast {
 
 pub const TOAST_TTL: Duration = Duration::from_secs(4);
 
+/// How many entries the notification log keeps.
+pub const LOG_CAP: usize = 300;
+
+/// One line of the notification log.
+#[derive(Debug, Clone)]
+pub struct LogEntry {
+    /// Unix seconds.
+    pub at: u64,
+    pub level: Level,
+    pub title: String,
+    pub body: String,
+    /// How it was delivered, or why it was held back (e.g. "do not disturb").
+    pub via: String,
+}
+
 /// Which channels a notification should go to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Delivery {
@@ -55,6 +70,10 @@ pub struct Notifier {
     last_sent: HashMap<TabId, Instant>,
     /// Escape sequences to write to the outer terminal after the next draw.
     pub pending_terminal: Vec<String>,
+    /// Everything that was toasted or notified, oldest first.
+    pub log: VecDeque<LogEntry>,
+    /// Log entries added since the log was last opened.
+    pub unread: usize,
 }
 
 pub struct Request<'a> {
@@ -97,21 +116,31 @@ pub fn decide(cfg: &NotificationConfig, dnd: bool, last_sent: Option<Instant>, n
 impl Notifier {
     pub fn notify(&mut self, cfg: &NotificationConfig, r: Request) -> Delivery {
         let now = Instant::now();
-        let d = decide(cfg, self.dnd, self.last_sent.get(&r.tab).copied(), now, &r);
-        if d.none() {
-            return d;
-        }
-        if r.kind != NotifyKind::Test {
-            self.last_sent.insert(r.tab, now);
-        }
+        let last = self.last_sent.get(&r.tab).copied();
+        let d = decide(cfg, self.dnd, last, now, &r);
         let level = match r.kind {
             NotifyKind::NeedsInput => Level::Warning,
             NotifyKind::Finished => Level::Success,
             NotifyKind::Crashed => Level::Error,
             NotifyKind::Test => Level::Info,
         };
+        if d.none() {
+            // Keep a record of what do-not-disturb held back.
+            if self.dnd && !decide(cfg, false, last, now, &r).none() {
+                self.record(r.title, r.body, level, "held back: do not disturb".into());
+            }
+            return d;
+        }
+        if r.kind != NotifyKind::Test {
+            self.last_sent.insert(r.tab, now);
+        }
+        let via: Vec<&str> = [(d.toast, "toast"), (d.desktop, "desktop"), (d.bell, "terminal")]
+            .into_iter()
+            .filter_map(|(on, name)| on.then_some(name))
+            .collect();
+        self.record(r.title, r.body, level, via.join(", "));
         if d.toast {
-            self.toast(r.title, r.body, level);
+            self.push_toast(r.title, r.body, level, TOAST_TTL);
         }
         if d.desktop {
             let (title, body) = (r.title.to_string(), r.body.to_string());
@@ -141,6 +170,11 @@ impl Notifier {
 
     /// A toast that stays up for `ttl`, for things the user mustn't miss.
     pub fn toast_for(&mut self, title: &str, body: &str, level: Level, ttl: Duration) {
+        self.record(title, body, level, "toast".into());
+        self.push_toast(title, body, level, ttl);
+    }
+
+    fn push_toast(&mut self, title: &str, body: &str, level: Level, ttl: Duration) {
         self.toasts.push(Toast {
             title: title.into(),
             body: body.into(),
@@ -151,6 +185,20 @@ impl Notifier {
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
         }
+    }
+
+    fn record(&mut self, title: &str, body: &str, level: Level, via: String) {
+        self.log.push_back(LogEntry {
+            at: crate::model::now_unix(),
+            level,
+            title: title.into(),
+            body: body.into(),
+            via,
+        });
+        if self.log.len() > LOG_CAP {
+            self.log.pop_front();
+        }
+        self.unread = (self.unread + 1).min(LOG_CAP);
     }
 
     /// Drop expired toasts; returns true if anything changed.
@@ -210,6 +258,34 @@ mod tests {
         assert!(decide(&cfg, true, None, now, &req(NotifyKind::Crashed, false)).none());
         // test notifications bypass rules
         assert!(!decide(&cfg, true, recent, now, &req(NotifyKind::Test, true)).none());
+    }
+
+    #[test]
+    fn log_records_toasts_and_dnd() {
+        let cfg = NotificationConfig {
+            desktop: false,
+            bell: false,
+            ..NotificationConfig::default()
+        };
+        let mut n = Notifier::default();
+        n.toast("hello", "world", Level::Info);
+        assert_eq!(n.log.len(), 1);
+        assert_eq!(n.unread, 1);
+        n.notify(&cfg, req(NotifyKind::Finished, false));
+        assert_eq!(n.log.len(), 2);
+        assert_eq!(n.log[1].via, "toast");
+        // Only one toast on screen per notification, not one per log entry.
+        assert_eq!(n.toasts.len(), 2);
+        n.dnd = true;
+        let mut r = req(NotifyKind::Crashed, false);
+        r.tab = 2;
+        assert!(n.notify(&cfg, r).none());
+        assert_eq!(n.log.len(), 3);
+        assert!(n.log[2].via.contains("do not disturb"));
+        for _ in 0..LOG_CAP {
+            n.toast("x", "y", Level::Info);
+        }
+        assert_eq!(n.log.len(), LOG_CAP);
     }
 
     #[test]

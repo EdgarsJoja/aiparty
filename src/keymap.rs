@@ -412,10 +412,10 @@ mod tests {
         assert_eq!(km.lookup(&key(KeyCode::Right, KeyModifiers::NONE)), None);
 
         let mut o = BTreeMap::new();
-        o.insert("next_tab".to_string(), "alt+l".to_string());
+        o.insert("next_tab".to_string(), "alt+j".to_string());
         let km = Keymap::new(&o);
         assert_eq!(
-            km.lookup(&key(KeyCode::Char('l'), KeyModifiers::ALT)),
+            km.lookup(&key(KeyCode::Char('j'), KeyModifiers::ALT)),
             Some(Action::NextTab)
         );
         assert_eq!(km.lookup(&key(KeyCode::Right, KeyModifiers::ALT)), None);

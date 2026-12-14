@@ -152,6 +152,8 @@ pub struct AppearanceConfig {
     pub border_style: BorderStyle,
     pub ascii_icons: bool,
     pub show_status_bar: bool,
+    /// How much to darken the screen behind popups, in percent (0 = off).
+    pub backdrop_dim: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -307,6 +309,7 @@ impl Default for AppearanceConfig {
             border_style: BorderStyle::Rounded,
             ascii_icons: false,
             show_status_bar: true,
+            backdrop_dim: 40,
         }
     }
 }

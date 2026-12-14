@@ -45,6 +45,7 @@ pub enum Item {
     Border,
     AsciiIcons,
     StatusBar,
+    BackdropDim,
     MsgEnabled,
     MsgApproval,
     MsgBriefing,
@@ -81,7 +82,7 @@ pub fn items(app: &App, category: usize) -> Vec<Item> {
             TestNotification,
         ],
         2 => vec![MsgEnabled, MsgApproval, MsgBriefing, MsgDetect, MsgToast],
-        3 => vec![Theme, Border, AsciiIcons, StatusBar],
+        3 => vec![Theme, Border, AsciiIcons, StatusBar, BackdropDim],
         4 => {
             let mut v: Vec<Item> = (0..app.cfg.profiles.len()).map(Profile).collect();
             v.push(AddProfile);
@@ -113,6 +114,7 @@ fn item_label(app: &App, item: Item) -> String {
         Border => "Border style".into(),
         AsciiIcons => "ASCII icons (no Unicode symbols)".into(),
         StatusBar => "Show status bar".into(),
+        BackdropDim => "Dim background behind popups".into(),
         MsgEnabled => "Tabs can message each other".into(),
         MsgApproval => "Require my approval for messages".into(),
         MsgBriefing => "Brief agents at startup".into(),
@@ -171,6 +173,10 @@ fn item_value(app: &App, item: Item) -> Value {
         Border => Value::Choice(c.appearance.border_style.name().into()),
         AsciiIcons => Value::Toggle(c.appearance.ascii_icons),
         StatusBar => Value::Toggle(c.appearance.show_status_bar),
+        BackdropDim => Value::Choice(match c.appearance.backdrop_dim {
+            0 => "off".into(),
+            v => format!("{v}%"),
+        }),
         MsgEnabled => Value::Toggle(c.messaging.enabled),
         MsgApproval => Value::Toggle(c.messaging.require_approval),
         MsgBriefing => Value::Toggle(c.messaging.briefing),
@@ -239,6 +245,9 @@ fn adjust(app: &mut App, item: Item, delta: i32) -> bool {
         }
         FinishedMinSecs => {
             app.cfg.notifications.finished_min_secs = step(app.cfg.notifications.finished_min_secs, delta, 5, 0, 3600)
+        }
+        BackdropDim => {
+            app.cfg.appearance.backdrop_dim = step(app.cfg.appearance.backdrop_dim as u64, delta, 10, 0, 80) as u8
         }
         Cooldown => app.cfg.notifications.cooldown_secs = step(app.cfg.notifications.cooldown_secs, delta, 5, 0, 3600),
         Theme => {
@@ -408,7 +417,7 @@ fn hints(s: &SettingsState, item: Option<Item>) -> Vec<(&'static str, &'static s
         Some(Item::Profile(_)) => v.extend([("Enter", "edit"), ("d", "delete")]),
         Some(Item::Key(_)) => v.extend([("Enter", "rebind"), ("Del", "reset")]),
         Some(Item::DefaultShell | Item::DefaultDir) => v.extend([("Enter", "edit"), ("Del", "reset")]),
-        Some(Item::Theme | Item::Border | Item::Scrollback | Item::FinishedMinSecs | Item::Cooldown) => {
+        Some(Item::Theme | Item::Border | Item::Scrollback | Item::FinishedMinSecs | Item::Cooldown | Item::BackdropDim) => {
             v.push(("←→", "change"))
         }
         _ => v.push(("Space", "toggle")),

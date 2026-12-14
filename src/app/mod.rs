@@ -33,6 +33,7 @@ use crate::ui::dir_picker::{self, DirPickerState};
 use crate::ui::help::HelpState;
 use crate::ui::input::tildify;
 use crate::ui::manager::ManagerState;
+use crate::ui::notifications::{self, NotificationsState};
 use crate::ui::overview::{self, OverviewState};
 use crate::ui::palette::PaletteState;
 use crate::ui::settings::SettingsState;
@@ -57,6 +58,7 @@ pub enum Mode {
     Compose(ComposeState),
     ChangeAgent(ChangeAgentState),
     Overview(OverviewState),
+    Notifications(NotificationsState),
 }
 
 impl Mode {
@@ -948,6 +950,7 @@ impl App {
             Mode::Compose(s) => dialogs::handle_compose(self, s, key),
             Mode::ChangeAgent(s) => dialogs::handle_change_agent(self, s, key),
             Mode::Overview(s) => overview::handle_key(self, s, key),
+            Mode::Notifications(s) => notifications::handle_key(self, s, key),
         };
         match result {
             ModeResult::Keep => self.modes.push(mode),
@@ -1063,6 +1066,10 @@ impl App {
             }
             Action::Help => self.modes.push(Mode::Help(HelpState::default())),
             Action::MessageBoard => self.modes.push(Mode::Board(BoardState::default())),
+            Action::NotificationLog => {
+                self.notifier.unread = 0;
+                self.modes.push(Mode::Notifications(NotificationsState::default()));
+            }
             Action::BriefAgent => {
                 let ws = self.active_ws;
                 let ws_name = self.workspaces[ws].name.clone();
