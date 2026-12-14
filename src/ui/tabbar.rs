@@ -3,9 +3,15 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use std::time::{Duration, Instant};
+
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
+use crate::pty::AgentStatus;
+
+/// Tabs that have worked at least this long show for how long.
+const SHOW_WORKING_AFTER: Duration = Duration::from_secs(10);
 
 pub fn render(f: &mut Frame, app: &App, area: Rect) {
     let t = &app.theme;
@@ -13,12 +19,25 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
     let ascii = app.cfg.appearance.ascii_icons;
 
     let ws_label = format!(" {} {} ", if ascii { "#" } else { "◆" }, ws.name);
-    let right_label = format!(" {}/{} ", app.active_ws + 1, app.workspaces.len());
-    let other_attention = app
+    // Other workspaces that need you, by name, so they're seen from here.
+    let others: Vec<(&str, usize)> = app
         .workspaces
         .iter()
         .enumerate()
-        .any(|(i, w)| i != app.active_ws && w.needs_attention());
+        .filter(|(i, w)| *i != app.active_ws && w.needs_attention())
+        .map(|(_, w)| {
+            let waiting = w.tabs.iter().filter(|t| t.status == AgentStatus::NeedsInput).count();
+            (w.name.as_str(), waiting)
+        })
+        .collect();
+    let other_attention = !others.is_empty();
+    let right_label = right_label(
+        &others,
+        app.active_ws + 1,
+        app.workspaces.len(),
+        (area.width as usize / 3).max(16),
+    );
+    let now = Instant::now();
 
     // Build each tab's spans and width.
     let tabs: Vec<(Vec<Span>, usize)> = ws
@@ -29,10 +48,16 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
             let active = i == ws.active_tab;
             let (icon, icon_style) = super::status_icon(app, tab.status, tab.attention);
             // An agent started by hand in a shell tab shows its icon.
-            let label = match tab.detected.as_ref().and_then(|d| app.cfg.profile(d)) {
+            let mut label = match tab.detected.as_ref().and_then(|d| app.cfg.profile(d)) {
                 Some(p) => format!(" {} {} ", p.icon, tab.title),
                 None => format!(" {} ", tab.title),
             };
+            if tab.status == AgentStatus::Working
+                && let Some(d) = tab.working_since.map(|s| now.saturating_duration_since(s))
+                && d >= SHOW_WORKING_AFTER
+            {
+                label.push_str(&format!("{} ", working_time(d)));
+            }
             let base = if active {
                 Style::new().bg(t.tab_active_bg).fg(t.tab_active_fg).bold()
             } else if tab.attention {
@@ -116,4 +141,76 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
         Paragraph::new(Line::from(spans)).style(Style::new().bg(t.surface)),
         area,
     );
+}
+
+/// "12s", "4m", "1h20m": how long a tab has been working, kept short.
+fn working_time(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m", s / 60),
+        _ => format!("{}h{:02}m", s / 3600, (s % 3600) / 60),
+    }
+}
+
+/// The right end of the tab bar: the workspace position, preceded by the
+/// other workspaces that need attention (with how many tabs wait for input),
+/// as many as fit in `budget` columns.
+fn right_label(others: &[(&str, usize)], pos: usize, total: usize, budget: usize) -> String {
+    let pos = format!("{pos}/{total}");
+    if others.is_empty() {
+        return format!(" {pos} ");
+    }
+    let item = |&(name, waiting): &(&str, usize)| {
+        let name: String = if name.chars().count() > 16 {
+            name.chars().take(15).chain(['…']).collect()
+        } else {
+            name.to_string()
+        };
+        if waiting > 0 { format!("{name} {waiting}") } else { name }
+    };
+    let mut list = String::new();
+    let mut shown = 0;
+    for o in others {
+        let next = if list.is_empty() {
+            item(o)
+        } else {
+            format!("{list} · {}", item(o))
+        };
+        let rest = others.len() - shown - 1;
+        let more = if rest > 0 { format!(" +{rest}") } else { String::new() };
+        if shown > 0 && next.width() + more.width() + pos.width() + 6 > budget {
+            break;
+        }
+        list = next;
+        shown += 1;
+    }
+    if shown < others.len() {
+        list.push_str(&format!(" +{}", others.len() - shown));
+    }
+    format!(" ! {list}  {pos} ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn right_label_names_workspaces_needing_you() {
+        assert_eq!(right_label(&[], 1, 3, 40), " 1/3 ");
+        assert_eq!(right_label(&[("api", 2)], 1, 3, 40), " ! api 2  1/3 ");
+        assert_eq!(right_label(&[("api", 2), ("web", 0)], 1, 3, 40), " ! api 2 · web  1/3 ");
+        // What doesn't fit is counted; the first one is always named.
+        let many = [("frontend", 1), ("backend", 0), ("docs", 3)];
+        assert_eq!(right_label(&many, 2, 4, 24), " ! frontend 1 +2  2/4 ");
+        assert_eq!(right_label(&many, 2, 4, 10), " ! frontend 1 +2  2/4 ");
+        assert!(right_label(&[("a-very-long-workspace-name", 0)], 1, 2, 40).contains("a-very-long-wor…"));
+    }
+
+    #[test]
+    fn working_time_is_short() {
+        assert_eq!(working_time(Duration::from_secs(12)), "12s");
+        assert_eq!(working_time(Duration::from_secs(250)), "4m");
+        assert_eq!(working_time(Duration::from_secs(4800)), "1h20m");
+    }
 }

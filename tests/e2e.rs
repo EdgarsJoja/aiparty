@@ -294,6 +294,56 @@ fn tabs_workspaces_and_persistence() {
 }
 
 #[test]
+fn tab_bar_shows_working_time_and_other_workspaces() {
+    let dir = temp_dir("tabbar");
+    let h = Harness::start(&dir, &[]);
+    h.wait_for(" default ", 5);
+    let top = |h: &Harness| h.screen().lines().next().unwrap_or_default().to_string();
+
+    // A tab that keeps working shows for how long (from 10 s on).
+    h.text("while :; do echo tick; sleep 0.3; done\r");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let timed = |l: &str| {
+        l.split_once(" shell ")
+            .is_some_and(|(_, rest)| rest.trim_start().starts_with(|c: char| c.is_ascii_digit()) && rest.contains("s "))
+    };
+    while !timed(&top(&h)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(timed(&top(&h)), "{}", h.screen());
+    h.send(b"\x03");
+
+    // A second workspace whose tab wants you (here: rings the bell) while
+    // you're elsewhere is named at the right of the tab bar.
+    h.send(b"\x1bm");
+    h.wait_for("Workspaces", 3);
+    h.text("n");
+    h.wait_for("New workspace", 3);
+    h.text("proj2");
+    h.send(ENTER);
+    h.wait_gone("New workspace", 3);
+    h.wait_for("2/2", 3);
+    h.text("sleep 2; echo late-$((3*4)); printf '\\a'\r");
+    h.send(b"\x1b[1;3A"); // Alt+Up
+    h.wait_for("1/2", 3);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !top(&h).contains("! proj2  1/2") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(top(&h).contains("! proj2  1/2"), "{}", h.screen());
+
+    // Seen: the name goes away.
+    h.send(b"\x1b[1;3B"); // Alt+Down
+    h.wait_for("late-12", 3);
+    h.send(b"\x1b[1;3A");
+    h.wait_for("1/2", 3);
+    assert!(!top(&h).contains("proj2"), "{}", h.screen());
+
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn tabs_message_each_other() {
     let dir = temp_dir("messaging");
     let h = Harness::start(&dir, &[]);

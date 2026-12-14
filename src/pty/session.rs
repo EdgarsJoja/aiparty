@@ -114,8 +114,9 @@ pub struct PtySession {
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     pub parser: Arc<Mutex<Parser>>,
-    /// Milliseconds since `epoch` of the last output chunk.
-    last_output_ms: Arc<AtomicU64>,
+    /// Nanoseconds since `epoch` of the last output chunk, plus 1 (0 = none yet).
+    /// Exact, so output right after a keystroke always counts as after it.
+    last_output_ns: Arc<AtomicU64>,
     /// Set by the reader when an output event is in flight; cleared by the app.
     pending: Arc<AtomicBool>,
     epoch: Instant,
@@ -178,13 +179,13 @@ impl PtySession {
             callbacks,
         )));
         let epoch = Instant::now();
-        let last_output_ms = Arc::new(AtomicU64::new(0));
+        let last_output_ns = Arc::new(AtomicU64::new(0));
         let pending = Arc::new(AtomicBool::new(false));
 
         {
             let parser = parser.clone();
             let writer = writer.clone();
-            let last = last_output_ms.clone();
+            let last = last_output_ns.clone();
             let pending = pending.clone();
             let tx = tx.clone();
             thread::Builder::new().name(format!("pty-read-{id}")).spawn(move || {
@@ -205,7 +206,7 @@ impl PtySession {
                                 }
                             }
                             // +1 so output in the very first millisecond isn't read as "none yet" (0).
-                            last.store(epoch.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
+                            last.store(epoch.elapsed().as_nanos() as u64 + 1, Ordering::Relaxed);
                             if !pending.swap(true, Ordering::AcqRel) && tx.send(AppEvent::PtyOutput(id)).is_err() {
                                 break;
                             }
@@ -231,7 +232,7 @@ impl PtySession {
             writer,
             killer,
             parser,
-            last_output_ms,
+            last_output_ns,
             pending,
             epoch,
             exited: false,
@@ -269,9 +270,9 @@ impl PtySession {
 
     /// Instant of the last output, or None if nothing was printed yet.
     pub fn last_output(&self) -> Option<Instant> {
-        match self.last_output_ms.load(Ordering::Relaxed) {
+        match self.last_output_ns.load(Ordering::Relaxed) {
             0 => None,
-            ms => Some(self.epoch + std::time::Duration::from_millis(ms - 1)),
+            ns => Some(self.epoch + std::time::Duration::from_nanos(ns - 1)),
         }
     }
 

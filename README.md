@@ -242,8 +242,8 @@ cargo test --test e2e dump_screens -- --ignored --nocapture   # print every scre
 cargo clippy --all-targets -- -D warnings
 ```
 
-Code layout: `app.rs` (state + event loop), `action.rs` / `keymap.rs` (all input goes through `Action`), `model.rs`
+Code layout: `app/` (state + event loop; `delivery.rs` and `cli_requests.rs` hold messaging), `action.rs` / `keymap.rs` (all input goes through `Action`), `model.rs`
 (workspaces, tabs), `pty/` (PTY sessions, status heuristics), `cli.rs` / `ipc.rs` / `messaging.rs` (the `aiparty`
 CLI, its socket server, the message queue and notes), `notify.rs`, `theme.rs`, `config.rs`, `persistence.rs`, `ui/`
-(one file per view, including `overview.rs`; `dialogs.rs` holds the dialogs). See [PLAN.md](PLAN.md) for the design
+(one file per view, including `overview.rs`; `dialogs/` holds the dialogs, one per file). See [PLAN.md](PLAN.md) for the design
 and the roadmap.

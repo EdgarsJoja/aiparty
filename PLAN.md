@@ -47,7 +47,7 @@ The dependency list is kept small on purpose. Several widgets planned as crates 
 └─────────────────────────────────────────┘
          │
          ▼
-┌─────────────── App (app.rs) ──────────────────────────────┐
+┌─────────────── App (app/) ────────────────────────────────┐
 │ state: Vec<Workspace>, active_ws, modes: Vec<Mode> (a     │
 │        stack of overlays; empty = normal), theme, keymap  │
 │ loop:  rx.recv_timeout(until next tick, or one frame if a │
@@ -115,7 +115,7 @@ Rename, Confirm, ProfileEditor, Compose, ChangeAgent); the last one receives inp
  NORMAL  ~/src/backend │ claude          Alt+←/→ tabs  Alt+T new  Alt+M workspaces  Alt+P palette  Alt+S settings  Alt+? help
 ```
 
-- **Tab bar**: the workspace name on the left (`◆`), `N/M` workspaces on the right, then numbered tabs. The active tab uses the theme's `tab_active_bg`/`tab_active_fg` slots. The icon shows the status: `○` starting, spinner = working, `●` idle (green when something happened while you weren't looking), `!` needs input in a warning colour, `◌` exited cleanly, `✕` crashed. `✉N` counts messages waiting for approval. Every icon has an ASCII fallback. Tabs that overflow scroll, with `‹ ›` markers.
+- **Tab bar**: the workspace name on the left (`◆`), then numbered tabs. On the right is `N/M` (the workspace position), preceded by the names of other workspaces that need you, as many as fit (`! api 2 · web +1  1/3`, where the number counts tabs waiting for input). A tab that has been working for 10 s or more shows for how long (`coder 4m`). The active tab uses the theme's `tab_active_bg`/`tab_active_fg` slots. The icon shows the status: `○` starting, spinner = working, `●` idle (green when something happened while you weren't looking), `!` needs input in a warning colour, `◌` exited cleanly, `✕` crashed. `✉N` counts messages waiting for approval. Every icon has an ASCII fallback. Tabs that overflow scroll, with `‹ ›` markers.
 - **Terminal frame**: the active tab's icon and title in the border.
 - **Status bar**: mode badge (NORMAL, PASSTHROUGH, SCROLL, WORKSPACES, SETTINGS, PALETTE, HELP, or DIALOG for other overlays), `DND` and `N to approve` badges, cwd, profile (`shell → claude` for a detected agent), and fixed key hints (only passthrough mode changes them).
 - **Workspace Manager** (Alt+M, full-screen overlay):
@@ -253,7 +253,10 @@ aiparty/
 └── src/
     ├── main.rs            # clap, terminal setup/teardown, panic hook restore
     ├── cli.rs             # `aiparty tabs/send/read/note/wait/messages/whoami/agent-help` client
-    ├── app.rs             # App state, event loop, update()
+    ├── app/               # App state, event loop, update()
+    │   ├── mod.rs         #   state, sessions, event loop, actions, status ticks
+    │   ├── delivery.rs    #   message queue, bridge blocks, agent detection, typing messages in
+    │   └── cli_requests.rs #  answers to `aiparty …` CLI requests
     ├── event.rs           # AppEvent enum, input thread
     ├── action.rs          # Action enum, names, descriptions, default keys: the single dispatch point
     ├── keymap.rs          # chord parsing, key→Action, key→PTY bytes
@@ -272,7 +275,8 @@ aiparty/
         ├── terminal_view.rs # vt100 screen rendering + scrollback
         ├── manager.rs       # Workspace Manager
         ├── overview.rs      # Overview grid (Alt+O)
-        ├── dialogs.rs       # new tab, new/edit workspace, rename, change agent, confirm, profile editor, compose
+        ├── dialogs/         # one file per dialog (new_tab + change agent, workspace_form, rename, confirm,
+        │                    # profile_editor, compose); mod.rs holds the shared field widgets
         ├── dir_picker.rs    # folder browser for every directory field (Tab completes typed paths)
         ├── input.rs         # single-line text input
         ├── palette.rs       # command palette
@@ -316,7 +320,7 @@ Notifications, themes and the Settings screen are now part of v1 (above). These 
 3. **Split panes**: view 2–4 tabs side by side in a grid ("dashboard" mode) (split key still to be chosen).
 4. **Prompt snippets / templates**: a palette of saved prompts with variables (`{{file}}`), inserted into the active agent.
 5. **Workspace templates**: "Full-stack": claude in `./api`, codex in `./web`, a shell running `npm run dev`. One key spins the whole set up.
-6. ✅ **Overview mode** (Alt+O): a grid of live thumbnails of every tab across workspaces, showing status at a glance. Cards show the bottom of each screen; grouped by workspace or sorted by urgency (`s`), all workspaces or the current one (`w`); Tab / Shift+Tab jump between cards that need you; filter, zoom, message, restart or close from the grid. Follow-ups: an always-visible status strip, promoting marked cards to split panes (item 3), typing into a zoomed card.
+6. ✅ **Overview mode** (Alt+O): a grid of live thumbnails of every tab across workspaces, showing status at a glance. Cards show the bottom of each screen; grouped by workspace or sorted by urgency (`s`), all workspaces or the current one (`w`); Tab / Shift+Tab jump between cards that need you; filter, zoom, message, restart or close from the grid. Follow-ups: promoting marked cards to split panes (item 3), typing into a zoomed card.
 7. **Scrollback search & copy mode**: `/` search in the buffer, vim-style selection, copy via OSC 52.
 8. **Session transcripts**: optionally log each tab's output to a file, searchable later.
 9. **Git status in the tab bar**: changed-file count and branch per tab cwd.
