@@ -81,6 +81,10 @@ pub fn render(f: &mut Frame, app: &App, s: &HelpState) {
     lines.push(row(app, "Enter".into(), "Confirm / open".into()));
     lines.push(row(app, "Esc".into(), "Close / cancel".into()));
     lines.push(Line::from(""));
+    lines.push(section(app, "Message board"));
+    lines.push(row(app, "PgUp / PgDn".into(), "Scroll a long message".into()));
+    lines.push(row(app, "Shift+↑ / Shift+↓".into(), "Scroll it by one line".into()));
+    lines.push(Line::from(""));
     lines.push(section(app, "Workspace manager"));
     lines.push(row(
         app,

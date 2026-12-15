@@ -216,6 +216,8 @@ const ALT_LEFT: &[u8] = b"\x1b[1;3D";
 const ESC: &[u8] = b"\x1b";
 const ENTER: &[u8] = b"\r";
 const DOWN: &[u8] = b"\x1b[B";
+const PAGE_UP: &[u8] = b"\x1b[5~";
+const PAGE_DOWN: &[u8] = b"\x1b[6~";
 const RIGHT: &[u8] = b"\x1b[C";
 
 #[test]
@@ -424,6 +426,80 @@ fn tabs_message_each_other() {
         state.contains("use-v2-api") && state.contains("\"approval\": true"),
         "{state}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn message_board_scrolls_long_messages() {
+    let dir = temp_dir("board-scroll");
+    let h = Harness::start(&dir, &[]);
+    h.wait_for(" default ", 5);
+    h.send(b"\x1bt");
+    h.wait_for("New tab", 3);
+    h.text("shell");
+    h.send(ENTER);
+    h.wait_gone("New tab", 3);
+    h.send(ALT_LEFT);
+
+    // Markers are built by the shell, so they only show up in the board.
+    // First a message with many lines, then one line that only overflows by wrapping.
+    h.text("aiparty send 2 \"$(echo ': top'-mark; seq -f ': line %g' 60; echo ': end'-mark)\"; clear\r");
+    h.wait_gone("seq -f", 5);
+    h.send(b"\x1bb"); // Alt+B
+    h.wait_for("Message board", 3);
+    h.wait_for(": line 3", 3);
+    h.wait_for("Message · 1–", 3);
+    assert!(!h.screen().contains(": end-mark"), "{}", h.screen());
+
+    h.send(PAGE_DOWN);
+    h.wait_gone("Message · 1–", 3);
+    // Going past the end stops there: one PgUp leaves it again.
+    for _ in 0..12 {
+        h.send(PAGE_DOWN);
+    }
+    h.wait_for(": end-mark", 3);
+    h.send(PAGE_UP);
+    h.wait_gone(": end-mark", 3);
+    for _ in 0..12 {
+        h.send(PAGE_UP);
+    }
+    h.wait_for("Message · 1–", 3);
+    h.send(b"\x1b[1;2B"); // Shift+Down
+    h.wait_for("Message · 2–", 3);
+    h.send(b"\x1b[1;2A"); // Shift+Up
+    h.wait_for("Message · 1–", 3);
+
+    // A message that arrives meanwhile doesn't replace the one being read.
+    h.send(ESC);
+    h.wait_gone("Message board", 3);
+    h.text("(sleep 3; aiparty send 2 \": $(printf 'word %.0s' $(seq 400)) wrap\"-end) >/dev/null & clear\r");
+    h.send(b"\x1bb");
+    h.wait_for("Messages (1)", 3);
+    for _ in 0..12 {
+        h.send(PAGE_DOWN);
+    }
+    h.wait_for(": end-mark", 3);
+    h.wait_for("Messages (2)", 10);
+    assert!(h.screen().contains(": end-mark"), "{}", h.screen());
+
+    // Selecting the new one starts at its top.
+    h.send(b"\x1b[A");
+    h.wait_for("Message · 1–", 3);
+    assert!(!h.screen().contains("wrap-end"), "{}", h.screen());
+    for _ in 0..12 {
+        h.send(PAGE_DOWN);
+    }
+    h.wait_for("wrap-end", 3);
+
+    // Growing and shrinking the terminal keeps the pane filled.
+    h.resize(50, COLS);
+    h.wait_for("wrap-end", 3);
+    h.resize(ROWS, COLS);
+    h.wait_for("word word", 3);
+
+    h.send(ESC);
+    h.wait_gone("Message board", 3);
+    h.quit();
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -70,7 +70,7 @@ The screenshots come from a scripted session of the real binary (`make screensho
 | Alt+O | overview: live thumbnails of every tab (Enter opens, Tab / Shift+Tab jump to the next / previous tab needing you, `z` zoom, `x` message, `r` restart, `d` close, `w` this workspace / all, `s` sort by urgency, `/` filter) |
 | Alt+P | command palette (actions, workspaces, tabs, themes) |
 | Alt+N | jump to the next tab that needs input |
-| Alt+B | message board (messages between tabs, approvals, shared notes) |
+| Alt+B | message board (messages between tabs, approvals, shared notes; PgUp / PgDn or Shift+↑ / ↓ scroll a long message) |
 | Alt+L | notification log (past toasts and agent alerts, incl. ones held back by DND) |
 | Alt+X | send a message to other tabs |
 | Alt+A | change the agent of this tab (restarts it in its current folder) |

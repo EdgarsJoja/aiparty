@@ -1065,7 +1065,7 @@ impl App {
                     .toast(msg, "badges stay visible in the tab bar", Level::Info);
             }
             Action::Help => self.modes.push(Mode::Help(HelpState::default())),
-            Action::MessageBoard => self.modes.push(Mode::Board(BoardState::default())),
+            Action::MessageBoard => self.modes.push(Mode::Board(BoardState::new(self))),
             Action::NotificationLog => {
                 self.notifier.unread = 0;
                 self.modes.push(Mode::Notifications(NotificationsState::default()));

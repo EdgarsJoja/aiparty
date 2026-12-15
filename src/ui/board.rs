@@ -1,8 +1,10 @@
 //! Message board: the workspace's cross-tab message log (with approval) and
 //! its shared notes.
 
+use std::cell::Cell;
+
 use ratatui::Frame;
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -13,13 +15,52 @@ use crate::messaging::{Message, MsgState};
 use crate::model::ago;
 use crate::ui::dialogs::ComposeState;
 
-#[derive(Default)]
 pub struct BoardState {
     /// false = messages pane, true = notes pane
     pub notes: bool,
     /// Index into the messages, newest first.
     pub msg_sel: usize,
+    /// Id of the selected message, so new arrivals don't move the selection.
+    msg_id: Option<u64>,
     pub note_sel: usize,
+    /// First visible line of the selected message.
+    scroll: u16,
+    /// Height of the message pane and its largest useful scroll, as last drawn.
+    page: Cell<u16>,
+    max_scroll: Cell<u16>,
+}
+
+impl BoardState {
+    pub fn new(app: &App) -> Self {
+        BoardState {
+            notes: false,
+            msg_sel: 0,
+            msg_id: messages(app).first().map(|m| m.id),
+            note_sel: 0,
+            scroll: 0,
+            page: Cell::new(1),
+            max_scroll: Cell::new(0),
+        }
+    }
+
+    /// Where the selected message is now, and how far it is scrolled. If it is
+    /// gone, the message that took its place, from the top.
+    fn selected(&self, msgs: &[&Message]) -> (usize, u16) {
+        match msgs.iter().position(|m| Some(m.id) == self.msg_id) {
+            Some(i) => (i, self.scroll),
+            None => (self.msg_sel.min(msgs.len().saturating_sub(1)), 0),
+        }
+    }
+
+    fn scroll_by(&mut self, lines: i32) {
+        let to = i32::from(self.scroll) + lines;
+        self.scroll = to.clamp(0, i32::from(self.max_scroll.get())) as u16;
+    }
+
+    /// A pane less one line, which stays visible for context.
+    fn page_step(&self) -> i32 {
+        i32::from(self.page.get()).saturating_sub(1).max(1)
+    }
 }
 
 /// Messages of the active workspace, newest first.
@@ -39,7 +80,11 @@ fn state_icon(m: &MsgState) -> &'static str {
 
 pub fn handle_key(app: &mut App, s: &mut BoardState, key: KeyEvent) -> ModeResult {
     let wi = app.active_ws;
-    let msg_count = messages(app).len();
+    let msgs = messages(app);
+    let msg_count = msgs.len();
+    (s.msg_sel, s.scroll) = s.selected(&msgs);
+    s.msg_id = msgs.get(s.msg_sel).map(|m| m.id);
+    s.scroll = s.scroll.min(s.max_scroll.get());
     let note_count = app.ws().notes.len();
     let (sel, count) = if s.notes {
         (&mut s.note_sel, note_count)
@@ -49,6 +94,10 @@ pub fn handle_key(app: &mut App, s: &mut BoardState, key: KeyEvent) -> ModeResul
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') => return ModeResult::Close,
         KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right => s.notes = !s.notes,
+        KeyCode::Up if !s.notes && key.modifiers.contains(KeyModifiers::SHIFT) => s.scroll_by(-1),
+        KeyCode::Down if !s.notes && key.modifiers.contains(KeyModifiers::SHIFT) => s.scroll_by(1),
+        KeyCode::PageUp if !s.notes => s.scroll_by(-s.page_step()),
+        KeyCode::PageDown if !s.notes => s.scroll_by(s.page_step()),
         KeyCode::Up | KeyCode::Char('k') => *sel = sel.saturating_sub(1),
         KeyCode::Down | KeyCode::Char('j') => *sel = (*sel + 1).min(count.saturating_sub(1)),
         KeyCode::Home | KeyCode::Char('g') => *sel = 0,
@@ -89,6 +138,11 @@ pub fn handle_key(app: &mut App, s: &mut BoardState, key: KeyEvent) -> ModeResul
         }
         _ => {}
     }
+    let id = messages(app).get(s.msg_sel).map(|m| m.id);
+    if id != s.msg_id {
+        s.msg_id = id;
+        s.scroll = 0;
+    }
     ModeResult::Keep
 }
 
@@ -115,6 +169,7 @@ pub fn render(f: &mut Frame, app: &App, s: &BoardState) {
 
     // Messages
     let msgs = messages(app);
+    let (msg_sel, scroll) = s.selected(&msgs);
     let to_approve = msgs.iter().filter(|m| m.state == MsgState::AwaitingApproval).count();
     let title = if to_approve > 0 {
         format!("Messages ({}) · {to_approve} to approve", msgs.len())
@@ -161,7 +216,7 @@ pub fn render(f: &mut Frame, app: &App, s: &BoardState) {
                 ]))
             })
             .collect();
-        let mut state = ListState::default().with_selected(Some(s.msg_sel.min(msgs.len() - 1)));
+        let mut state = ListState::default().with_selected(Some(msg_sel));
         f.render_stateful_widget(
             List::new(items)
                 .block(block)
@@ -173,7 +228,7 @@ pub fn render(f: &mut Frame, app: &App, s: &BoardState) {
     }
 
     // Detail of the selected message
-    let detail: Vec<Line> = match msgs.get(s.msg_sel) {
+    let detail: Vec<Line> = match msgs.get(msg_sel) {
         Some(m) => {
             let mut v = vec![
                 Line::from(vec![
@@ -207,12 +262,20 @@ pub fn render(f: &mut Frame, app: &App, s: &BoardState) {
         }
         None => vec![],
     };
-    f.render_widget(
-        Paragraph::new(detail)
-            .wrap(Wrap { trim: false })
-            .block(pane_block("Message".into(), false)),
-        detail_area,
-    );
+    let detail = Paragraph::new(detail).wrap(Wrap { trim: false });
+    let text_area = pane_block(String::new(), false).inner(detail_area);
+    let total = detail.line_count(text_area.width).min(u16::MAX as usize) as u16;
+    let max_scroll = total.saturating_sub(text_area.height);
+    let scroll = scroll.min(max_scroll);
+    s.page.set(text_area.height);
+    s.max_scroll.set(max_scroll);
+    let title = if max_scroll > 0 {
+        format!("Message · {}–{} of {total}", scroll + 1, scroll + text_area.height)
+    } else {
+        "Message".into()
+    };
+    f.render_widget(pane_block(title, false), detail_area);
+    f.render_widget(detail.scroll((scroll, 0)), text_area);
 
     // Notes
     let notes: Vec<(String, String)> = app.ws().notes.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -288,6 +351,7 @@ pub fn render(f: &mut Frame, app: &App, s: &BoardState) {
     } else {
         &[
             ("↑↓", "select"),
+            ("PgUp/PgDn", "scroll"),
             ("a", "approve"),
             ("A", "approve all"),
             ("x", "reject/cancel"),
