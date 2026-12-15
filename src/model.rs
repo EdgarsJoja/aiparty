@@ -49,6 +49,17 @@ impl Tab {
         self.detected.as_deref().unwrap_or(&self.profile)
     }
 
+    /// Kill the process but keep the tab; it stays stopped until started again.
+    pub fn stop(&mut self) {
+        self.session = None; // drop kills the process
+        self.status = AgentStatus::Stopped;
+        self.working_since = None;
+        self.pending_enter = None;
+        self.draft = 0;
+        self.detected = None;
+        self.attention = false;
+    }
+
     pub fn new(id: TabId, profile: &str, cwd: PathBuf) -> Tab {
         Tab {
             id,

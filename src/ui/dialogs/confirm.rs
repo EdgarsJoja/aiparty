@@ -5,6 +5,7 @@ use super::*;
 #[derive(Debug, Clone, Copy)]
 pub enum ConfirmAction {
     CloseTab(TabId),
+    StopTab(TabId),
     DeleteWorkspace(usize),
     StopWorkspace(usize),
     Quit,

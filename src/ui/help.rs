@@ -71,7 +71,11 @@ pub fn render(f: &mut Frame, app: &App, s: &HelpState) {
     }
     lines.push(Line::from(""));
     lines.push(section(app, "In a terminal tab"));
-    lines.push(row(app, "Enter (on exited tab)".into(), "Restart the process".into()));
+    lines.push(row(
+        app,
+        "Enter (exited / stopped)".into(),
+        "Start the process again".into(),
+    ));
     lines.push(row(app, "Esc / q (while scrolled)".into(), "Leave scrollback".into()));
     lines.push(row(app, "everything else".into(), "Sent to the agent".into()));
     lines.push(Line::from(""));

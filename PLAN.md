@@ -85,7 +85,7 @@ Rename, Confirm, ProfileEditor, Compose, ChangeAgent); the last one receives inp
 - **Resize**: on `Event::Resize`, compute the terminal-pane `Rect` and resize every PTY and parser to it, because tabs share one viewport.
 - **Rendering**: the app redraws only when a dirty flag is set by input, PTY output from the *active* tab (or any tab while the Manager is open), or a status change. A 100 ms tick drives spinners; while any tab is working it also redraws, which keeps Overview thumbnails live.
 - **Status detection** (heuristic, `pty/status.rs`): `Working` = output in the last ~1.5 s (output within 400 ms of a keystroke counts as echo, not work); `Idle` = no output, or a program silent for 2 s after start; `NeedsInput` = after 300 ms of quiet, the last 8 screen lines match a profile's `idle_patterns` (profiles without their own use the default approval / folder-trust patterns). NeedsInput is checked before Working. Shown as a coloured dot or spinner on each tab.
-- **Exited tabs** stay open and show "exited (code) — press Enter to restart, Alt+W to close". **Stopped tabs** (Manager `s`) look the same with "stopped — Enter start", and late exit events don't overwrite them.
+- **Exited tabs** stay open and show "exited (code) — press Enter to restart, Alt+W to close". **Stopped tabs** (Alt+K, or Manager `s` for a whole workspace) look the same with "stopped — Enter start", and late exit events don't overwrite them.
 
 ### Notifications
 - A `Notifier` (`notify.rs`) subscribes to `AgentStatus` transitions and fires on these events:
@@ -171,6 +171,7 @@ Rename, Confirm, ProfileEditor, Compose, ChangeAgent); the last one receives inp
 | Alt+↑ / Alt+↓ | Previous / next workspace |
 | Alt+T | New tab (profile picker) |
 | Alt+W | Close tab (confirms if the agent is running) |
+| Alt+K | Stop the tab's process, keep the tab (confirms if it is running; Enter starts it again) |
 | Alt+R | Rename tab |
 | Alt+M | Workspace Manager |
 | Alt+O | Overview of all tabs |

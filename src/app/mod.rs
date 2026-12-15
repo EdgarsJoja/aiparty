@@ -494,6 +494,26 @@ impl App {
         self.restart_tab(ws, ti);
     }
 
+    /// Kill a tab's process but keep the tab; Enter starts it again.
+    pub fn stop_tab(&mut self, id: TabId) {
+        let Some((wi, ti)) = self.locate(id) else { return };
+        let tab = &mut self.workspaces[wi].tabs[ti];
+        // It may have exited by itself while the confirmation was open.
+        if !tab.is_running() {
+            return;
+        }
+        tab.stop();
+        let title = tab.title.clone();
+        self.notifier.forget(id);
+        self.notifier.toast(
+            &format!("Stopped '{title}'"),
+            "press Enter in the tab to start it",
+            Level::Info,
+        );
+        self.mark_state_dirty();
+        self.dirty = true;
+    }
+
     /// Kill every process in a workspace but keep its tabs; they stay
     /// stopped until started again (Enter on a tab, or `s` in the Manager).
     pub fn stop_workspace(&mut self, wi: usize) {
@@ -506,13 +526,7 @@ impl App {
             if tab.is_running() {
                 n += 1;
             }
-            tab.session = None; // drop kills the process
-            tab.status = AgentStatus::Stopped;
-            tab.working_since = None;
-            tab.pending_enter = None;
-            tab.draft = 0;
-            tab.detected = None;
-            tab.attention = false;
+            tab.stop();
             ids.push(tab.id);
         }
         let name = ws.name.clone();
@@ -1022,6 +1036,26 @@ impl App {
                 self.modes.push(Mode::Rename(RenameState::new(id, &title)));
             }
             Action::RestartTab => self.restart_active(),
+            Action::StopTab => {
+                let Some(tab) = self.ws().active() else { return };
+                let id = tab.id;
+                if !tab.is_running() {
+                    self.notifier
+                        .toast("Nothing to stop", "this tab has no running process", Level::Info);
+                } else if self.cfg.general.confirm_close_running {
+                    let msg = format!(
+                        "Stop '{}'? The running process will be killed, the tab stays.",
+                        tab.title
+                    );
+                    self.modes.push(Mode::Confirm(ConfirmState::new(
+                        "Stop tab",
+                        msg,
+                        ConfirmAction::StopTab(id),
+                    )));
+                } else {
+                    self.stop_tab(id);
+                }
+            }
             Action::WorkspaceManager => self.modes.push(Mode::Manager(ManagerState::new(self.active_ws))),
             Action::Overview => {
                 let st = OverviewState::new(self);
@@ -1163,6 +1197,7 @@ impl App {
     pub fn confirm(&mut self, action: ConfirmAction) {
         match action {
             ConfirmAction::CloseTab(id) => self.close_tab(id),
+            ConfirmAction::StopTab(id) => self.stop_tab(id),
             ConfirmAction::DeleteWorkspace(i) => self.delete_workspace(i),
             ConfirmAction::StopWorkspace(i) => self.stop_workspace(i),
             ConfirmAction::Quit => self.should_quit = true,

@@ -706,6 +706,70 @@ fn stopped_workspace_keeps_tabs_and_stays_stopped() {
 }
 
 #[test]
+fn stop_tab_kills_only_the_current_tab() {
+    let dir = temp_dir("stop-tab");
+    std::fs::create_dir_all(dir.join("data/aiparty")).unwrap();
+    let d = dir.display();
+    let tab = |t: &str| format!(r#"{{"title":"{t}","profile":"shell","cwd":"{d}"}}"#);
+    std::fs::write(
+        dir.join("data/aiparty/state.json"),
+        format!(
+            r#"{{"active_workspace":0,"workspaces":[{{"name":"alpha","root_dir":"{d}","active_tab":0,"tabs":[{},{}]}}]}}"#,
+            tab("first-tab"),
+            tab("second-tab")
+        ),
+    )
+    .unwrap();
+    let pid_of = |h: &Harness, file: &str| {
+        h.text(&format!("echo $$ > {file}.tmp; mv {file}.tmp {file}\r"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(s) = std::fs::read_to_string(dir.join(file)) {
+                return s.trim().to_string();
+            }
+            assert!(Instant::now() < deadline, "no pid; screen:\n{}", h.screen());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let alive = |pid: &str| std::path::Path::new("/proc").join(pid).exists();
+
+    let h = Harness::start(&dir, &[]);
+    let first = pid_of(&h, "first");
+    h.send(ALT_RIGHT);
+    let second = pid_of(&h, "second");
+    h.send(ALT_LEFT);
+
+    // Declining keeps the process.
+    h.send(b"\x1bk"); // Alt+K
+    h.wait_for("Stop 'first-tab'?", 3);
+    h.text("n");
+    h.wait_gone("Stop 'first-tab'?", 3);
+    assert!(alive(&first));
+
+    h.send(b"\x1bk");
+    h.wait_for("Stop 'first-tab'?", 3);
+    h.text("y");
+    h.wait_for("Enter start", 3);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(&first) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!alive(&first), "process still running after stop");
+    assert!(alive(&second), "the other tab was stopped too");
+    h.wait_for("first-tab", 3);
+
+    // Nothing left to stop, and Enter starts it again.
+    h.send(b"\x1bk");
+    h.wait_for("Nothing to stop", 3);
+    h.send(ENTER);
+    h.wait_gone("Enter start", 3);
+    assert_ne!(pid_of(&h, "again"), first);
+
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn overview_shows_every_tab_and_opens_one() {
     let dir = temp_dir("overview");
     std::fs::create_dir_all(dir.join("data/aiparty")).unwrap();

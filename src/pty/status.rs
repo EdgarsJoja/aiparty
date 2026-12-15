@@ -11,7 +11,7 @@ pub enum AgentStatus {
     Idle,
     NeedsInput,
     Exited(i32),
-    /// Stopped on purpose (workspace stop); starts again only when asked.
+    /// Stopped on purpose (tab or workspace stop); starts again only when asked.
     Stopped,
 }
 
