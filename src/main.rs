@@ -3,6 +3,7 @@
 mod action;
 mod app;
 mod cli;
+mod clipboard;
 mod config;
 mod event;
 mod fuzzy;
@@ -23,8 +24,8 @@ use clap::Parser;
 use color_eyre::eyre::Result;
 use ratatui::crossterm::{
     event::{
-        DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-        PushKeyboardEnhancementFlags,
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, KeyboardEnhancementFlags,
+        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
     terminal::supports_keyboard_enhancement,
@@ -82,7 +83,7 @@ fn main() -> Result<()> {
     let mut terminal = ratatui::init();
     let kitty = supports_keyboard_enhancement().unwrap_or(false);
     let mut out = stdout();
-    let _ = execute!(out, EnableBracketedPaste);
+    let _ = execute!(out, EnableBracketedPaste, EnableMouseCapture);
     if kitty {
         let _ = execute!(
             out,
@@ -97,7 +98,12 @@ fn main() -> Result<()> {
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let mut o = stdout();
-        let _ = execute!(o, PopKeyboardEnhancementFlags, DisableBracketedPaste);
+        let _ = execute!(
+            o,
+            PopKeyboardEnhancementFlags,
+            DisableBracketedPaste,
+            DisableMouseCapture
+        );
         prev_hook(info);
     }));
 
@@ -116,7 +122,7 @@ fn main() -> Result<()> {
     if kitty {
         let _ = execute!(out, PopKeyboardEnhancementFlags);
     }
-    let _ = execute!(out, DisableBracketedPaste);
+    let _ = execute!(out, DisableBracketedPaste, DisableMouseCapture);
     let _ = out.flush();
     ratatui::restore();
     result

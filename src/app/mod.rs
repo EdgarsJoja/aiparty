@@ -41,6 +41,9 @@ use crate::ui::{self, dialogs, help, manager, palette, settings};
 
 mod cli_requests;
 mod delivery;
+mod mouse;
+
+pub use mouse::Selection;
 
 /// Overlays, stacked: the last one receives input.
 pub enum Mode {
@@ -118,6 +121,8 @@ pub struct App {
     socket: Option<PathBuf>,
     waiters: Vec<Waiter>,
     next_msg_id: u64,
+    /// Text selected with the mouse in the pane.
+    pub selection: Option<Selection>,
 }
 
 impl App {
@@ -163,6 +168,7 @@ impl App {
             socket: None,
             waiters: vec![],
             next_msg_id: 0,
+            selection: None,
         };
         app.compute_pane();
         app.rebuild_regex_cache();
@@ -667,6 +673,7 @@ impl App {
         match ev {
             AppEvent::Input(Event::Key(k)) => {
                 if k.kind != KeyEventKind::Release {
+                    self.selection = None;
                     self.on_key(k);
                     self.dirty = true;
                 }
@@ -679,6 +686,10 @@ impl App {
                 self.screen = Rect::new(0, 0, w, h);
                 self.compute_pane();
                 self.resize_all();
+                self.dirty = true;
+            }
+            AppEvent::Input(Event::Mouse(m)) => {
+                self.on_mouse(m);
                 self.dirty = true;
             }
             AppEvent::Input(_) => {}

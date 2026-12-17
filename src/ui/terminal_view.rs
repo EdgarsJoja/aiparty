@@ -95,6 +95,19 @@ fn draw_rows(buf: &mut Buffer, area: Rect, screen: &vt100::Screen, theme: &Theme
     (rows, cols)
 }
 
+/// Paint the mouse selection over the drawn screen.
+fn highlight(buf: &mut Buffer, area: Rect, sel: &crate::app::Selection, theme: &Theme) {
+    for row in 0..area.height {
+        for col in 0..area.width {
+            if sel.contains(row, col) {
+                if let Some(c) = buf.cell_mut((area.x + col, area.y + row)) {
+                    c.set_style(Style::new().fg(theme.selection_fg).bg(theme.selection_bg));
+                }
+            }
+        }
+    }
+}
+
 pub fn render_pane(f: &mut Frame, app: &App, area: Rect) {
     let t = &app.theme;
     let ws = app.ws();
@@ -195,6 +208,13 @@ pub fn render_pane(f: &mut Frame, app: &App, area: Rect) {
             let parser = session.parser.lock().unwrap_or_else(|e| e.into_inner());
             render_screen(f.buffer_mut(), inner, parser.screen(), t)
         };
+        if let Some(sel) = app
+            .selection
+            .as_ref()
+            .filter(|s| s.tab == tab.id && s.scroll == session.scrollback())
+        {
+            highlight(f.buffer_mut(), inner, sel, t);
+        }
         if focused {
             if let Some(pos) = cursor {
                 f.set_cursor_position(pos);

@@ -77,6 +77,13 @@ pub fn render(f: &mut Frame, app: &App, s: &HelpState) {
         "Start the process again".into(),
     ));
     lines.push(row(app, "Esc / q (while scrolled)".into(), "Leave scrollback".into()));
+    lines.push(row(app, "Mouse drag".into(), "Select and copy text".into()));
+    lines.push(row(app, "Mouse wheel".into(), "Scroll back".into()));
+    lines.push(row(
+        app,
+        "Shift + mouse drag".into(),
+        "Your terminal's own selection".into(),
+    ));
     lines.push(row(app, "everything else".into(), "Sent to the agent".into()));
     lines.push(Line::from(""));
     lines.push(section(app, "In lists and dialogs"));
