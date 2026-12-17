@@ -95,11 +95,12 @@ fn draw_rows(buf: &mut Buffer, area: Rect, screen: &vt100::Screen, theme: &Theme
     (rows, cols)
 }
 
-/// Paint the mouse selection over the drawn screen.
-fn highlight(buf: &mut Buffer, area: Rect, sel: &crate::app::Selection, theme: &Theme) {
+/// Paint the selection over the drawn screen, viewed at scrollback `scroll`.
+fn highlight(buf: &mut Buffer, area: Rect, sel: &crate::app::Selection, scroll: usize, theme: &Theme) {
     for row in 0..area.height {
+        let line = crate::app::line_of(row, scroll);
         for col in 0..area.width {
-            if sel.contains(row, col) {
+            if sel.contains((line, col)) {
                 if let Some(c) = buf.cell_mut((area.x + col, area.y + row)) {
                     c.set_style(Style::new().fg(theme.selection_fg).bg(theme.selection_bg));
                 }
@@ -113,7 +114,10 @@ pub fn render_pane(f: &mut Frame, app: &App, area: Rect) {
     let ws = app.ws();
     let tab = ws.active();
     let focused = app.modes.is_empty();
-    let border_color = if app.passthrough {
+    let copy = app.copy.as_ref().filter(|c| tab.is_some_and(|t| t.id == c.tab));
+    let border_color = if copy.is_some() {
+        t.info
+    } else if app.passthrough {
         t.warning
     } else if focused {
         t.border_focused
@@ -141,7 +145,14 @@ pub fn render_pane(f: &mut Frame, app: &App, area: Rect) {
         }
         block = block.title(Line::from(title));
         let scroll = tab.session.as_ref().map(|s| s.scrollback()).unwrap_or(0);
-        let right = if scroll > 0 {
+        let right = if copy.is_some() {
+            let what = match &app.selection {
+                Some(s) if s.lines => " COPY · lines ",
+                Some(_) => " COPY · selecting ",
+                None => " COPY ",
+            };
+            Some(Span::styled(what, Style::new().fg(t.info).bold()))
+        } else if scroll > 0 {
             Some(Span::styled(
                 format!(" ↑ scrollback {scroll} · Esc to exit "),
                 Style::new().fg(t.info).bold(),
@@ -208,13 +219,19 @@ pub fn render_pane(f: &mut Frame, app: &App, area: Rect) {
             let parser = session.parser.lock().unwrap_or_else(|e| e.into_inner());
             render_screen(f.buffer_mut(), inner, parser.screen(), t)
         };
-        if let Some(sel) = app
-            .selection
-            .as_ref()
-            .filter(|s| s.tab == tab.id && s.scroll == session.scrollback())
-        {
-            highlight(f.buffer_mut(), inner, sel, t);
+        let scroll = session.scrollback();
+        if let Some(sel) = app.selection.as_ref().filter(|s| s.tab == tab.id) {
+            highlight(f.buffer_mut(), inner, sel, scroll, t);
         }
+        if let Some(c) = copy {
+            let row = c.cursor.0 + scroll as i64;
+            if (0..i64::from(inner.height)).contains(&row) && c.cursor.1 < inner.width {
+                if let Some(cell) = f.buffer_mut().cell_mut((inner.x + c.cursor.1, inner.y + row as u16)) {
+                    cell.set_style(Style::new().fg(t.on(t.accent)).bg(t.accent));
+                }
+            }
+        }
+        let cursor = cursor.filter(|_| copy.is_none());
         if focused {
             if let Some(pos) = cursor {
                 f.set_cursor_position(pos);

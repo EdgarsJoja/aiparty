@@ -40,10 +40,13 @@ use crate::ui::settings::SettingsState;
 use crate::ui::{self, dialogs, help, manager, palette, settings};
 
 mod cli_requests;
+mod copy_mode;
 mod delivery;
 mod mouse;
+mod selection;
 
-pub use mouse::Selection;
+pub use copy_mode::CopyState;
+pub use selection::{Selection, line_of};
 
 /// Overlays, stacked: the last one receives input.
 pub enum Mode {
@@ -123,6 +126,8 @@ pub struct App {
     next_msg_id: u64,
     /// Text selected with the mouse in the pane.
     pub selection: Option<Selection>,
+    /// Keyboard copy mode, when on.
+    pub copy: Option<CopyState>,
 }
 
 impl App {
@@ -169,6 +174,7 @@ impl App {
             waiters: vec![],
             next_msg_id: 0,
             selection: None,
+            copy: None,
         };
         app.compute_pane();
         app.rebuild_regex_cache();
@@ -673,7 +679,9 @@ impl App {
         match ev {
             AppEvent::Input(Event::Key(k)) => {
                 if k.kind != KeyEventKind::Release {
-                    self.selection = None;
+                    if self.copy.is_none() {
+                        self.selection = None;
+                    }
                     self.on_key(k);
                     self.dirty = true;
                 }
@@ -867,6 +875,10 @@ impl App {
     fn on_key(&mut self, key: KeyEvent) {
         if let Some(mode) = self.modes.pop() {
             self.handle_mode_key(mode, key);
+            return;
+        }
+        if self.copy.is_some() {
+            self.copy_mode_key(key);
             return;
         }
         let action = self.keymap.lookup(&key);
@@ -1086,6 +1098,7 @@ impl App {
             }
             Action::NextNeedsInput => self.jump_to_attention(),
             Action::TogglePassthrough => self.passthrough = !self.passthrough,
+            Action::CopyMode => self.enter_copy_mode(),
             Action::ScrollUp | Action::ScrollDown => {
                 let half = (self.pane.0 / 2).max(1) as usize;
                 if let Some(s) = self.active_session() {

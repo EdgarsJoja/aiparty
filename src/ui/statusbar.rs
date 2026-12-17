@@ -17,6 +17,8 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
         .map(|s| s.scrollback() > 0)
         .unwrap_or(false);
 
+    let copy = app.copy.as_ref().is_some_and(|c| tab.is_some_and(|t| t.id == c.tab));
+
     let (mode, color) = match app.modes.last() {
         Some(Mode::Manager(_)) => ("WORKSPACES", t.info),
         Some(Mode::Settings(_)) => ("SETTINGS", t.info),
@@ -24,6 +26,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
         Some(Mode::Help(_)) => ("HELP", t.info),
         Some(Mode::Notifications(_)) => ("NOTIFICATIONS", t.info),
         Some(_) => ("DIALOG", t.info),
+        None if copy => ("COPY", t.info),
         None if app.passthrough => ("PASSTHROUGH", t.warning),
         None if scrolled => ("SCROLL", t.info),
         None => ("NORMAL", t.accent),
@@ -50,7 +53,8 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
             Style::new().bg(t.warning).fg(t.on(t.warning)).bold(),
         ));
     }
-    if let Some(tab) = tab {
+    // In copy mode the room goes to its keys.
+    if let Some(tab) = tab.filter(|_| !copy) {
         left.push(Span::styled(
             format!(" {} ", super::input::tildify(&tab.cwd)),
             Style::new().fg(t.fg),
@@ -63,7 +67,18 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
         left.push(Span::styled(profile, Style::new().fg(t.muted)));
     }
 
-    let hints: Vec<(String, &str)> = if app.passthrough {
+    let hints: Vec<(String, &str)> = if copy && app.modes.is_empty() {
+        vec![
+            // Most important first: the ones that don't fit are dropped.
+            ("Shift+←↓↑→".into(), "select"),
+            ("Ctrl+Shift+C/y".into(), "copy"),
+            ("Esc".into(), "exit"),
+            ("v/V".into(), "select chars/lines"),
+            ("w/b".into(), "word"),
+            ("PgUp/PgDn".into(), "page"),
+            ("g/G".into(), "top/bottom"),
+        ]
+    } else if app.passthrough {
         vec![(app.keymap.hint(Action::TogglePassthrough), "leave passthrough")]
     } else {
         vec![

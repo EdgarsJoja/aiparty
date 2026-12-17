@@ -77,6 +77,43 @@ pub fn render(f: &mut Frame, app: &App, s: &HelpState) {
         "Start the process again".into(),
     ));
     lines.push(row(app, "Esc / q (while scrolled)".into(), "Leave scrollback".into()));
+    lines.push(row(app, "everything else".into(), "Sent to the agent".into()));
+    lines.push(Line::from(""));
+    lines.push(section(
+        app,
+        &format!("Copy mode ({})", app.keymap.hint(Action::CopyMode)),
+    ));
+    lines.push(row(app, "←↓↑→ / h j k l".into(), "Move the cursor".into()));
+    lines.push(row(
+        app,
+        "w / b · 0 / $".into(),
+        "Next / previous word · line start / end".into(),
+    ));
+    lines.push(row(
+        app,
+        "PgUp / PgDn · Ctrl+u / Ctrl+d".into(),
+        "Page / half page".into(),
+    ));
+    lines.push(row(app, "g / G".into(), "Top of scrollback / bottom".into()));
+    lines.push(row(app, "Ctrl+← / Ctrl+→".into(), "Previous / next word".into()));
+    lines.push(row(
+        app,
+        "Shift + arrows, Home, End, PgUp, PgDn".into(),
+        "Select, as in an editor".into(),
+    ));
+    lines.push(row(
+        app,
+        "v or Space / V".into(),
+        "Select characters / whole lines (sticky)".into(),
+    ));
+    lines.push(row(
+        app,
+        "y, Enter or Ctrl+Shift+C".into(),
+        "Copy (the line, if nothing is selected) and exit".into(),
+    ));
+    lines.push(row(app, "Esc / q".into(), "Clear the selection / exit".into()));
+    lines.push(Line::from(""));
+    lines.push(section(app, "Mouse"));
     lines.push(row(app, "Mouse drag".into(), "Select and copy text".into()));
     lines.push(row(app, "Mouse wheel".into(), "Scroll back".into()));
     lines.push(row(
@@ -84,7 +121,6 @@ pub fn render(f: &mut Frame, app: &App, s: &HelpState) {
         "Shift + mouse drag".into(),
         "Your terminal's own selection".into(),
     ));
-    lines.push(row(app, "everything else".into(), "Sent to the agent".into()));
     lines.push(Line::from(""));
     lines.push(section(app, "In lists and dialogs"));
     lines.push(row(app, "↑ ↓ / j k".into(), "Move".into()));

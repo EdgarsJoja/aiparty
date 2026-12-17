@@ -1717,3 +1717,74 @@ fn dump_screens() {
     println!("=== CLI TABS\n{}", h.screen());
     h.quit();
 }
+
+#[test]
+fn copy_mode_and_mouse_copy_only_the_text() {
+    let dir = temp_dir("copy");
+    // A fake clipboard tool that saves what it is given.
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let clip = dir.join("clip.txt");
+    let tool = bin.join("wl-copy");
+    std::fs::write(&tool, format!("#!/bin/sh\ncat > '{}'\n", clip.display())).unwrap();
+    std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let h = Harness::start_with(&dir, &dir, &[], &[("PATH", &path), ("WAYLAND_DISPLAY", "test")]);
+    h.wait_for(" default ", 5);
+    h.text("clear; printf 'alpha one\\nbeta two\\ngamma three\\n'\r");
+    h.wait_for("gamma three", 5);
+    let clipboard = |want: &str| {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if std::fs::read_to_string(&clip).is_ok_and(|s| s == want) {
+                let _ = std::fs::remove_file(&clip);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("clipboard {:?}, want {want:?}", std::fs::read_to_string(&clip));
+    };
+
+    // Keyboard: the cursor starts on the prompt; whole lines "beta" and "gamma".
+    h.send(b"\x1bc"); // Alt+C
+    h.wait_for("COPY", 3);
+    h.text("k");
+    h.text("k");
+    h.text("V");
+    h.text("j");
+    h.text("y");
+    clipboard("beta two\ngamma three");
+    h.wait_gone("COPY", 3);
+
+    // Keyboard, characters: the word "two".
+    h.send(b"\x1bc");
+    h.text("kk0w");
+    h.text("v");
+    h.text("$");
+    h.send(ENTER);
+    clipboard("two");
+
+    // Keyboard, Shift+arrows: from the "t" of "beta" down to the "a" of
+    // "gamma"; a plain arrow first drops an earlier Shift selection.
+    h.send(b"\x1bc");
+    h.text("kk0");
+    h.send(b"\x1b[1;2C"); // Shift+Right
+    h.send(RIGHT);
+    h.send(b"\x1b[1;2B"); // Shift+Down
+    h.send(b"\x1b[1;2D"); // Shift+Left
+    let bar = h.screen().lines().last().unwrap_or_default().to_string();
+    assert!(bar.contains("COPY") && bar.contains("Ctrl+Shift+C/y copy"), "{bar}");
+    h.send(b"\x03"); // Ctrl+Shift+C, as terminals without the kitty protocol send it
+    clipboard("ta two\nga");
+
+    // Mouse: drag from "alpha" to the end of "beta two", past the border.
+    let screen = h.screen();
+    let row = |needle: &str| screen.lines().position(|l| l.contains(needle)).unwrap() + 1;
+    let (a, b) = (row("alpha one"), row("beta two"));
+    h.text(&format!(
+        "\x1b[<0;2;{a}M\x1b[<32;60;{b}M\x1b[<32;{COLS};{b}M\x1b[<0;{COLS};{b}m"
+    ));
+    clipboard("alpha one\nbeta two");
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
