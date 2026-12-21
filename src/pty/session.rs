@@ -328,6 +328,11 @@ impl PtySession {
         self.child_exited.load(Ordering::Acquire)
     }
 
+    /// The process aiparty started in this terminal.
+    pub fn child_pid(&self) -> Option<u32> {
+        self.child_pid
+    }
+
     /// The directory the tab's process (usually the shell) is in now.
     pub fn current_dir(&self) -> Option<PathBuf> {
         #[cfg(target_os = "linux")]

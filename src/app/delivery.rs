@@ -229,6 +229,46 @@ impl App {
         changed
     }
 
+    /// Notice agents that stopped showing their own conversation (Claude Code
+    /// parked it in the background), so messages wait instead of going elsewhere.
+    pub(super) fn check_away(&mut self, now: Instant) -> bool {
+        const EVERY: Duration = Duration::from_secs(1);
+        let mut changed = false;
+        let mut toasts: Vec<(String, String)> = vec![];
+        for ws in self.workspaces.iter_mut() {
+            for tab in ws.tabs.iter_mut() {
+                let Some(s) = &tab.session else { continue };
+                if s.exited || tab.away_checked.is_some_and(|t| now.duration_since(t) < EVERY) {
+                    continue;
+                }
+                tab.away_checked = Some(now);
+                // The foreground program (an agent started from a shell), else our child.
+                let fg = s.foreground_command().and_then(|(pid, _)| u32::try_from(pid).ok());
+                let away = [fg, s.child_pid()]
+                    .into_iter()
+                    .flatten()
+                    .find_map(crate::claude_sessions::away_reason);
+                if away == tab.away {
+                    continue;
+                }
+                match &away {
+                    Some(why) => {
+                        tracing::info!("tab {}: away: {why}", tab.id);
+                        toasts.push((tab.title.clone(), why.clone()));
+                    }
+                    None => tracing::info!("tab {}: back to its own conversation", tab.id),
+                }
+                tab.away = away;
+                changed = true;
+            }
+        }
+        for (title, why) in toasts {
+            self.notifier
+                .toast(&format!("Messages to {title} are on hold"), &why, Level::Warning);
+        }
+        changed
+    }
+
     /// Paste due briefings/messages into idle tabs, press Enter after them and
     /// check that Enter was taken (pressing it again if not).
     pub(super) fn deliver_messages(&mut self, now: Instant) -> bool {
@@ -299,7 +339,11 @@ impl App {
                 }
                 let ready =
                     messaging::ready_to_deliver(tab.status, tab.last_input, tab.last_delivery, tab.draft > 0, now);
-                if tab.briefing_pending.is_some() && tab.pending_enter.is_none() && ready == Readiness::Ready {
+                if tab.briefing_pending.is_some()
+                    && tab.away.is_none()
+                    && tab.pending_enter.is_none()
+                    && ready == Readiness::Ready
+                {
                     let text = tab.briefing_pending.take().unwrap_or_default();
                     paste(tab, &text, true, None, now);
                 }
@@ -350,6 +394,16 @@ impl App {
                     failed.push((wi, m.from, m.to_label.clone(), e.clone()));
                     m.state = MsgState::Failed(e);
                     changed = true;
+                    continue;
+                }
+                if tab.away.is_some() {
+                    // Typing it in would reach another conversation; wait until it's back.
+                    if !m.warned && now_unix.saturating_sub(m.created) >= messaging::STUCK_AFTER.as_secs() {
+                        m.warned = true;
+                        let from = m.reply_to.clone().unwrap_or_else(|| "you".into());
+                        let why = tab.away.clone().unwrap_or_default();
+                        stuck.push((from, m.to_label.clone(), why));
+                    }
                     continue;
                 }
                 if ready == Readiness::Ready || m.immediate {

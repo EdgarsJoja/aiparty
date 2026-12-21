@@ -43,6 +43,10 @@ pub struct Tab {
     pub bridge_key: String,
     /// Output arrived while the view was scrolled back.
     pub unseen_output: bool,
+    /// Why the agent isn't showing its own conversation (e.g. claude parked it in
+    /// the background), so typed-in messages would go elsewhere. They wait meanwhile.
+    pub away: Option<String>,
+    pub away_checked: Option<Instant>,
 }
 
 impl Tab {
@@ -60,6 +64,7 @@ impl Tab {
         self.draft = 0;
         self.detected = None;
         self.attention = false;
+        self.away = None;
     }
 
     pub fn new(id: TabId, profile: &str, cwd: PathBuf) -> Tab {
@@ -88,6 +93,8 @@ impl Tab {
             bridge_checked: None,
             bridge_key: String::new(),
             unseen_output: false,
+            away: None,
+            away_checked: None,
         }
     }
 
@@ -302,6 +309,9 @@ impl Workspace {
     /// Why a queued message for `tab` isn't delivered yet (None: it's about to be).
     pub fn wait_reason(&self, tab: TabId) -> Option<String> {
         let t = self.tabs.iter().find(|t| t.id == tab)?;
+        if let Some(why) = &t.away {
+            return Some(format!("{}: {why}", t.title));
+        }
         crate::messaging::wait_reason(&t.title, t.status, t.draft > 0)
     }
 

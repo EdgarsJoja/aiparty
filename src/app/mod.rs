@@ -553,6 +553,8 @@ impl App {
         tab.pending_enter = None;
         tab.draft = 0;
         tab.seen_cwd = None;
+        tab.away = None;
+        tab.away_checked = None;
         tab.bridge_seen.clear();
         tab.bridge_key = messaging::new_bridge_key();
         if self.socket.is_some() {
@@ -1122,6 +1124,7 @@ impl App {
         }
         changed |= self.track_dirs(now, false);
         changed |= self.detect_agents(now);
+        changed |= self.check_away(now);
         changed |= self.scan_bridges(now);
         changed |= self.deliver_messages(now);
         self.check_waiters(now);

@@ -2,6 +2,7 @@
 
 mod action;
 mod app;
+mod claude_sessions;
 mod cli;
 mod clipboard;
 mod config;

@@ -33,7 +33,11 @@ impl App {
                 let mut lines = vec![format!("workspace \"{}\" ({})", ws.name, tildify(&ws.root_dir))];
                 let mut data = vec![];
                 for (i, t) in ws.tabs.iter().enumerate() {
-                    let status = messaging::status_name(t.status);
+                    let status = if t.away.is_some() && t.is_running() {
+                        "away".to_string()
+                    } else {
+                        messaging::status_name(t.status)
+                    };
                     let you = if i == ti { "  ← you" } else { "" };
                     lines.push(format!(
                         "{:>3}  {:<w$}  {:<8} {:<12} {}{you}",
