@@ -41,6 +41,8 @@ pub struct Tab {
     pub bridge_checked: Option<Instant>,
     /// Secret its `[[aiparty:<key> …]]` blocks must carry; new on every start.
     pub bridge_key: String,
+    /// Output arrived while the view was scrolled back.
+    pub unseen_output: bool,
 }
 
 impl Tab {
@@ -85,6 +87,7 @@ impl Tab {
             bridge_seen: Default::default(),
             bridge_checked: None,
             bridge_key: String::new(),
+            unseen_output: false,
         }
     }
 
@@ -107,7 +110,18 @@ pub struct Workspace {
     pub approval: Option<bool>,
     /// Tabs have been spawned. Restored workspaces start lazily, when first opened.
     pub started: bool,
+    /// Split view: the tabs shown side by side, by id (2–4 of them; empty =
+    /// only the active tab). The active tab is always one of them.
+    pub panes: Vec<TabId>,
+    /// Index in `panes` of the focused pane: switching to a tab that isn't
+    /// shown puts it in this pane.
+    pub focus_pane: usize,
+    /// The split view shows only the focused pane, full size.
+    pub zoomed: bool,
 }
+
+/// Most tabs a split view shows at once.
+pub const MAX_PANES: usize = 4;
 
 impl Workspace {
     pub fn new(name: &str, root_dir: PathBuf) -> Workspace {
@@ -121,6 +135,115 @@ impl Workspace {
             notes: BTreeMap::new(),
             approval: None,
             started: true,
+            panes: vec![],
+            focus_pane: 0,
+            zoomed: false,
+        }
+    }
+
+    /// The split view is on (it may be zoomed to one pane).
+    pub fn is_split(&self) -> bool {
+        self.panes.len() >= 2
+    }
+
+    /// Indices of the tabs on screen, in pane order.
+    pub fn visible_tabs(&self) -> Vec<usize> {
+        if self.is_split() && !self.zoomed {
+            self.panes
+                .iter()
+                .filter_map(|id| self.tabs.iter().position(|t| t.id == *id))
+                .collect()
+        } else if self.tabs.is_empty() {
+            vec![]
+        } else {
+            vec![self.active_tab]
+        }
+    }
+
+    /// Keep the split view consistent with the tabs: closed tabs leave it,
+    /// fewer than two ends it, and the active tab is always shown (in the
+    /// focused pane if it wasn't). Returns true if the panes changed.
+    pub fn sync_panes(&mut self) -> bool {
+        let before = (self.panes.clone(), self.zoomed);
+        let tabs = &self.tabs;
+        self.panes.retain(|id| tabs.iter().any(|t| t.id == *id));
+        let mut seen = std::collections::HashSet::new();
+        self.panes.retain(|id| seen.insert(*id));
+        if self.panes.len() < 2 {
+            self.panes.clear();
+            self.zoomed = false;
+            self.focus_pane = 0;
+        } else if let Some(active) = self.active().map(|t| t.id) {
+            match self.panes.iter().position(|id| *id == active) {
+                Some(i) => self.focus_pane = i,
+                None => {
+                    let i = self.focus_pane.min(self.panes.len() - 1);
+                    self.panes[i] = active;
+                    self.focus_pane = i;
+                }
+            }
+        }
+        before != (self.panes.clone(), self.zoomed)
+    }
+
+    /// Show one more tab beside the others: the next tab (after the active
+    /// one) that isn't shown yet. False if there is none or the view is full.
+    pub fn split_add(&mut self) -> bool {
+        let Some(active) = self.active().map(|t| t.id) else {
+            return false;
+        };
+        if self.panes.is_empty() {
+            self.panes.push(active);
+            self.focus_pane = 0;
+        }
+        if self.panes.len() >= MAX_PANES {
+            return false;
+        }
+        let n = self.tabs.len();
+        let next = (1..n)
+            .map(|k| &self.tabs[(self.active_tab + k) % n])
+            .find(|t| !self.panes.contains(&t.id))
+            .map(|t| t.id);
+        match next {
+            Some(id) => {
+                self.panes.push(id);
+                self.zoomed = false;
+                true
+            }
+            None => {
+                self.sync_panes();
+                false
+            }
+        }
+    }
+
+    /// Take the focused pane's tab out of the split view (the tab stays);
+    /// the next pane gets the focus. Ends the split below two panes.
+    pub fn split_remove(&mut self) {
+        if !self.is_split() {
+            return;
+        }
+        let i = self.focus_pane.min(self.panes.len() - 1);
+        self.panes.remove(i);
+        let next = self.panes[i.min(self.panes.len() - 1)];
+        if let Some(ti) = self.tabs.iter().position(|t| t.id == next) {
+            self.active_tab = ti;
+        }
+        self.focus_pane = i.min(self.panes.len() - 1);
+        self.sync_panes();
+    }
+
+    /// Focus the next (or previous) pane of the split view.
+    pub fn focus_pane_step(&mut self, delta: isize) {
+        if !self.is_split() {
+            return;
+        }
+        let n = self.panes.len() as isize;
+        let i = (self.focus_pane as isize + delta).rem_euclid(n) as usize;
+        if let Some(ti) = self.tabs.iter().position(|t| t.id == self.panes[i]) {
+            self.active_tab = ti;
+            self.focus_pane = i;
+            self.zoomed = false;
         }
     }
 
@@ -246,6 +369,45 @@ mod tests {
         let mut e = ws(0);
         e.next_tab();
         assert_eq!(e.active_tab, 0);
+    }
+
+    #[test]
+    fn split_view_follows_the_tabs() {
+        let mut w = ws(4);
+        assert_eq!(w.visible_tabs(), vec![0]);
+        // split: the active tab and the next one
+        assert!(w.split_add());
+        assert_eq!(w.panes, vec![0, 1]);
+        assert_eq!(w.visible_tabs(), vec![0, 1]);
+        assert!(w.split_add() && w.split_add());
+        assert_eq!(w.panes, vec![0, 1, 2, 3]);
+        // full
+        assert!(!w.split_add());
+        // switching to a shown tab moves the focus there
+        w.active_tab = 2;
+        w.sync_panes();
+        assert_eq!(w.focus_pane, 2);
+        // removing the focused pane focuses the next one
+        w.split_remove();
+        assert_eq!(w.panes, vec![0, 1, 3]);
+        assert_eq!(w.active_tab, 3);
+        // a tab that isn't shown replaces the focused pane
+        w.active_tab = 2;
+        assert!(w.sync_panes());
+        assert_eq!(w.panes, vec![0, 1, 2]);
+        w.focus_pane_step(1);
+        assert_eq!((w.active_tab, w.focus_pane), (0, 0));
+        // closing tabs ends the split below two panes
+        w.tabs.retain(|t| t.id != 1 && t.id != 2);
+        w.clamp_active();
+        w.sync_panes();
+        assert!(!w.is_split());
+        assert!(w.panes.is_empty());
+        // zoom shows only the active tab
+        let mut w = ws(3);
+        w.split_add();
+        w.zoomed = true;
+        assert_eq!(w.visible_tabs(), vec![0]);
     }
 
     #[test]

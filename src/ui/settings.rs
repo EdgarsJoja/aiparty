@@ -46,6 +46,8 @@ pub enum Item {
     AsciiIcons,
     StatusBar,
     BackdropDim,
+    FlashAttention,
+    TerminalTitle,
     MsgEnabled,
     MsgApproval,
     MsgBriefing,
@@ -82,7 +84,15 @@ pub fn items(app: &App, category: usize) -> Vec<Item> {
             TestNotification,
         ],
         2 => vec![MsgEnabled, MsgApproval, MsgBriefing, MsgDetect, MsgToast],
-        3 => vec![Theme, Border, AsciiIcons, StatusBar, BackdropDim],
+        3 => vec![
+            Theme,
+            Border,
+            AsciiIcons,
+            StatusBar,
+            BackdropDim,
+            FlashAttention,
+            TerminalTitle,
+        ],
         4 => {
             let mut v: Vec<Item> = (0..app.cfg.profiles.len()).map(Profile).collect();
             v.push(AddProfile);
@@ -115,6 +125,8 @@ fn item_label(app: &App, item: Item) -> String {
         AsciiIcons => "ASCII icons (no Unicode symbols)".into(),
         StatusBar => "Show status bar".into(),
         BackdropDim => "Dim background behind popups".into(),
+        FlashAttention => "Flash the frame when a tab needs you".into(),
+        TerminalTitle => "Show status in the terminal title".into(),
         MsgEnabled => "Tabs can message each other".into(),
         MsgApproval => "Require my approval for messages".into(),
         MsgBriefing => "Brief agents at startup".into(),
@@ -173,6 +185,8 @@ fn item_value(app: &App, item: Item) -> Value {
         Border => Value::Choice(c.appearance.border_style.name().into()),
         AsciiIcons => Value::Toggle(c.appearance.ascii_icons),
         StatusBar => Value::Toggle(c.appearance.show_status_bar),
+        FlashAttention => Value::Toggle(c.appearance.flash_attention),
+        TerminalTitle => Value::Toggle(c.appearance.terminal_title),
         BackdropDim => Value::Choice(match c.appearance.backdrop_dim {
             0 => "off".into(),
             v => format!("{v}%"),
@@ -215,6 +229,8 @@ fn toggle(app: &mut App, item: Item) -> bool {
         NotifyVisible => &mut n.notify_visible_tab,
         AsciiIcons => &mut c.appearance.ascii_icons,
         StatusBar => &mut c.appearance.show_status_bar,
+        FlashAttention => &mut c.appearance.flash_attention,
+        TerminalTitle => &mut c.appearance.terminal_title,
         MsgEnabled => &mut c.messaging.enabled,
         MsgApproval => &mut c.messaging.require_approval,
         MsgBriefing => &mut c.messaging.briefing,
@@ -402,33 +418,52 @@ pub fn handle_key(app: &mut App, s: &mut SettingsState, key: KeyEvent) -> ModeRe
     ModeResult::Keep
 }
 
-fn hints(s: &SettingsState, item: Option<Item>) -> Vec<(&'static str, &'static str)> {
+pub fn hints(app: &App, s: &SettingsState) -> Vec<crate::ui::Hint> {
+    use crate::ui::hints as h;
+    let list = items(app, s.category);
+    let item = list.get(s.item.min(list.len().saturating_sub(1))).copied();
     if s.capturing {
-        return vec![("any key", "bind"), ("Esc", "cancel")];
+        return h(&[("any key", "bind"), ("Esc", "cancel")]);
     }
     if s.editing.is_some() {
-        return vec![("Enter", "save"), ("Esc", "cancel")];
+        if item == Some(Item::DefaultDir) {
+            return h(&[("Enter", "save"), ("Tab", "complete"), ("Esc", "cancel")]);
+        }
+        return h(&[("Enter", "save"), ("Esc", "cancel")]);
     }
     if !s.right {
-        return vec![("↑↓", "category"), ("→/Enter", "options"), ("Esc", "close")];
+        return h(&[("↑↓", "category"), ("→/Enter", "options"), ("Esc", "close")]);
     }
-    let mut v = vec![("↑↓", "move")];
+    let mut v = h(&[("↑↓", "move")]);
     match item {
-        Some(Item::Profile(_)) => v.extend([("Enter", "edit"), ("d", "delete")]),
-        Some(Item::Key(_)) => v.extend([("Enter", "rebind"), ("Del", "reset")]),
-        Some(Item::DefaultShell | Item::DefaultDir) => v.extend([("Enter", "edit"), ("Del", "reset")]),
-        Some(Item::Theme | Item::Border | Item::Scrollback | Item::FinishedMinSecs | Item::Cooldown | Item::BackdropDim) => {
-            v.push(("←→", "change"))
+        Some(Item::Profile(_)) => {
+            v.extend(h(&[("Enter", "edit")]));
+            if app.cfg.profiles.len() > 1 {
+                v.extend(h(&[("d", "delete")]));
+            }
         }
-        _ => v.push(("Space", "toggle")),
+        Some(Item::AddProfile) => v.extend(h(&[("Enter", "add")])),
+        Some(Item::TestNotification) => v.extend(h(&[("Enter", "send")])),
+        Some(Item::Key(a)) => {
+            v.extend(h(&[("Enter", "rebind")]));
+            if app.cfg.keys.contains_key(&a.name()) {
+                v.extend(h(&[("Del", "reset")]));
+            }
+        }
+        Some(Item::DefaultShell | Item::DefaultDir) => v.extend(h(&[("Enter", "edit"), ("Del", "reset")])),
+        Some(
+            Item::Theme | Item::Border | Item::Scrollback | Item::FinishedMinSecs | Item::Cooldown | Item::BackdropDim,
+        ) => v.extend(h(&[("←→", "change")])),
+        Some(_) => v.extend(h(&[("Space", "toggle")])),
+        None => {}
     }
-    v.extend([("Tab", "categories"), ("Esc", "close")]);
+    v.extend(h(&[("Tab", "categories"), ("Esc", "close")]));
     v
 }
 
 pub fn render(f: &mut Frame, app: &App, s: &SettingsState) {
     let t = &app.theme;
-    let area = super::overlay_area(f.area());
+    let area = super::overlay_area(crate::ui::overlay_screen(app, f.area()));
     let inner = super::dialog_frame(f, app, area, "Settings", true);
     let [body, footer] = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(inner);
     let [left, right] = Layout::horizontal([Constraint::Length(22), Constraint::Min(20)])
@@ -454,7 +489,7 @@ pub fn render(f: &mut Frame, app: &App, s: &SettingsState) {
         List::new(cats)
             .style(Style::new().fg(t.fg))
             .highlight_style(hl)
-            .highlight_symbol("▸")
+            .highlight_symbol(super::LIST_SYMBOL)
             .block(side_block),
         left,
         &mut cstate,
@@ -535,8 +570,8 @@ pub fn render(f: &mut Frame, app: &App, s: &SettingsState) {
     let mut state = ListState::default().with_selected(s.right.then_some(sel));
     f.render_stateful_widget(
         List::new(lines)
-            .highlight_style(Style::new().bg(t.selection_bg))
-            .highlight_symbol("▌"),
+            .highlight_style(crate::ui::list_highlight(t))
+            .highlight_symbol(crate::ui::LIST_SYMBOL),
         opt_inner,
         &mut state,
     );
@@ -632,6 +667,5 @@ pub fn render(f: &mut Frame, app: &App, s: &SettingsState) {
         );
     }
 
-    let h = hints(s, list.get(sel).copied());
-    f.render_widget(Paragraph::new(super::hints_line(t, &h)), footer);
+    crate::ui::footer(f, t, footer, &hints(app, s));
 }

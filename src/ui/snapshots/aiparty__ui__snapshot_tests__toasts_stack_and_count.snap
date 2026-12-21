@@ -1,0 +1,28 @@
+---
+source: src/ui/snapshot_tests.rs
+expression: screen(&app)
+---
+ ◆ api    1 ● planner   2 ⠋ coder ·api   3 ! coder ·web   4 ✕ shell                    ! web 1  1/2 
+╭ ✻ planner ─────────────────────────────────────────╭────────────────────────────────────────────╮╮
+│                                                    │ ! coder is waiting for input               ││
+│                                                    │   in workspace api                         ││
+│                                                    ╰──────────────────── click or Alt+N to open ╯│
+│                                                    ╭────────────────────────────────────────────╮│
+│                                                    │ ✔ Note 3                                   ││
+│                                                    │   something happened                       ││
+│                                                    ╰────────────────────────────────────────────╯│
+│                                                    ╭────────────────────────────────────────────╮│
+│                                                    │ ✔ Note 2                                   ││
+│                                                    │   something happened                       ││
+│                                                    ╰────────────────────────────────────────────╯│
+│                                                                              +2 more · Alt+L log │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ NORMAL  6 new · Alt+L  /srv/project ⎇ main ±3 ↑1 │ ● idle   Alt+N next needing you  Alt+←/→ tabs …

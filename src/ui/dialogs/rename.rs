@@ -31,16 +31,14 @@ pub fn handle_rename(app: &mut App, s: &mut RenameState, key: KeyEvent) -> ModeR
 }
 
 pub fn render_rename(f: &mut Frame, app: &App, s: &RenameState) {
-    let area = crate::ui::centered(f.area(), 50, 6);
+    let area = crate::ui::centered(crate::ui::overlay_screen(app, f.area()), 50, 6);
     let inner = crate::ui::dialog_frame(f, app, area, "Rename tab", true);
     let [input_area, _, footer] =
         Layout::vertical([Constraint::Length(2), Constraint::Length(1), Constraint::Length(1)]).areas(inner);
     field(f, app, input_area, "New name", &s.input, true, "empty = profile name");
-    f.render_widget(
-        Paragraph::new(crate::ui::hints_line(
-            &app.theme,
-            &[("Enter", "save"), ("Esc", "cancel")],
-        )),
-        footer,
-    );
+    crate::ui::footer(f, &app.theme, footer, &rename_hints());
+}
+
+pub fn rename_hints() -> Vec<crate::ui::Hint> {
+    crate::ui::hints(&[("Enter", "save"), ("Esc", "cancel")])
 }

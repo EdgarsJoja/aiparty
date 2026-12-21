@@ -30,7 +30,15 @@ pub struct Toast {
     pub created: Instant,
     /// How long it stays up.
     pub ttl: Duration,
+    /// The tab it is about: clicking it (or Alt+N) opens that tab.
+    pub tab: Option<TabId>,
+    /// How many times the same toast was raised while it was up.
+    pub count: u32,
 }
+
+/// Toasts kept at once (the oldest beyond this are dropped; the screen shows
+/// a few and counts the rest).
+pub const TOAST_CAP: usize = 20;
 
 pub const TOAST_TTL: Duration = Duration::from_secs(4);
 
@@ -140,7 +148,8 @@ impl Notifier {
             .collect();
         self.record(r.title, r.body, level, via.join(", "));
         if d.toast {
-            self.push_toast(r.title, r.body, level, TOAST_TTL);
+            let tab = (r.kind != NotifyKind::Test && r.tab != 0).then_some(r.tab);
+            self.push_toast(r.title, r.body, level, TOAST_TTL, tab);
         }
         if d.desktop {
             let (title, body) = (r.title.to_string(), r.body.to_string());
@@ -171,19 +180,38 @@ impl Notifier {
     /// A toast that stays up for `ttl`, for things the user mustn't miss.
     pub fn toast_for(&mut self, title: &str, body: &str, level: Level, ttl: Duration) {
         self.record(title, body, level, "toast".into());
-        self.push_toast(title, body, level, ttl);
+        self.push_toast(title, body, level, ttl, None);
     }
 
-    fn push_toast(&mut self, title: &str, body: &str, level: Level, ttl: Duration) {
+    /// Show a toast. The same one again (same title, body and level) while it
+    /// is up is counted ("×3") and moved to the top instead of shown twice.
+    fn push_toast(&mut self, title: &str, body: &str, level: Level, ttl: Duration, tab: Option<TabId>) {
+        let mut count = 1;
+        if let Some(i) = self
+            .toasts
+            .iter()
+            .position(|t| t.title == title && t.body == body && t.level == level)
+        {
+            count += self.toasts.remove(i).count;
+        }
         self.toasts.push(Toast {
             title: title.into(),
             body: body.into(),
             level,
             created: Instant::now(),
             ttl,
+            tab,
+            count,
         });
-        if self.toasts.len() > 4 {
+        if self.toasts.len() > TOAST_CAP {
             self.toasts.remove(0);
+        }
+    }
+
+    /// Take a toast off the screen (its log entry stays).
+    pub fn dismiss(&mut self, index: usize) {
+        if index < self.toasts.len() {
+            self.toasts.remove(index);
         }
     }
 
@@ -276,6 +304,8 @@ mod tests {
         assert_eq!(n.log[1].via, "toast");
         // Only one toast on screen per notification, not one per log entry.
         assert_eq!(n.toasts.len(), 2);
+        assert_eq!(n.toasts[1].tab, Some(1));
+        assert_eq!(n.toasts[0].tab, None);
         n.dnd = true;
         let mut r = req(NotifyKind::Crashed, false);
         r.tab = 2;
@@ -286,6 +316,26 @@ mod tests {
             n.toast("x", "y", Level::Info);
         }
         assert_eq!(n.log.len(), LOG_CAP);
+    }
+
+    #[test]
+    fn repeated_toasts_are_counted() {
+        let mut n = Notifier::default();
+        n.toast("Copied", "3 lines", Level::Info);
+        n.toast("Other", "x", Level::Info);
+        n.toast("Copied", "3 lines", Level::Info);
+        assert_eq!(n.toasts.len(), 2);
+        // the repeat moved to the top (last) with its count
+        assert_eq!((n.toasts[1].title.as_str(), n.toasts[1].count), ("Copied", 2));
+        // different body: a toast of its own
+        n.toast("Copied", "1 line", Level::Info);
+        assert_eq!(n.toasts.len(), 3);
+        for i in 0..30 {
+            n.toast(&format!("t{i}"), "", Level::Info);
+        }
+        assert_eq!(n.toasts.len(), TOAST_CAP);
+        n.dismiss(0);
+        assert_eq!(n.toasts.len(), TOAST_CAP - 1);
     }
 
     #[test]

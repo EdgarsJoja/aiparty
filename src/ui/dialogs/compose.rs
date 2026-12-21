@@ -158,7 +158,7 @@ pub fn handle_compose(app: &mut App, s: &mut ComposeState, key: KeyEvent) -> Mod
 pub fn render_compose(f: &mut Frame, app: &App, s: &ComposeState) {
     let t = &app.theme;
     let list_h = (s.targets.len().max(1) as u16).min(8);
-    let area = crate::ui::centered(f.area(), 72, list_h + 14);
+    let area = crate::ui::centered(crate::ui::overlay_screen(app, f.area()), 72, list_h + 14);
     let inner = crate::ui::dialog_frame(f, app, area, "Send to tabs", true);
     let [
         to_label,
@@ -218,8 +218,8 @@ pub fn render_compose(f: &mut Frame, app: &App, s: &ComposeState) {
         let mut state = ListState::default().with_selected((s.focus == 0).then_some(s.list_sel));
         f.render_stateful_widget(
             List::new(items)
-                .highlight_style(Style::new().bg(t.selection_bg))
-                .highlight_symbol("▌"),
+                .highlight_style(crate::ui::list_highlight(t))
+                .highlight_symbol(crate::ui::LIST_SYMBOL),
             list_area,
             &mut state,
         );
@@ -254,16 +254,17 @@ pub fn render_compose(f: &mut Frame, app: &App, s: &ComposeState) {
         deliver_area,
     );
     error_line(f, app, err_area, &s.error);
-    f.render_widget(
-        Paragraph::new(crate::ui::hints_line(
-            t,
-            &[
-                ("Tab", "next"),
-                ("Space/←→", "change"),
-                ("Enter", "send"),
-                ("Esc", "cancel"),
-            ],
-        )),
-        footer,
-    );
+    crate::ui::footer(f, t, footer, &compose_hints(s));
+}
+
+pub fn compose_hints(s: &ComposeState) -> Vec<crate::ui::Hint> {
+    use crate::ui::hints as h;
+    let mut v = match s.focus {
+        0 => h(&[("↑↓", "choose"), ("Space", "pick"), ("a", "all / none")]),
+        1 => h(&[("type", "the message")]),
+        2 => h(&[("←→", "how many lines")]),
+        _ => h(&[("Space/←→", "change")]),
+    };
+    v.extend(h(&[("Enter", "send"), ("Tab", "next"), ("Esc", "cancel")]));
+    v
 }

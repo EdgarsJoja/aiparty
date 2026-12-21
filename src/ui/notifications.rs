@@ -49,7 +49,7 @@ pub fn handle_key(app: &mut App, s: &mut NotificationsState, key: KeyEvent) -> M
 
 pub fn render(f: &mut Frame, app: &App, s: &NotificationsState) {
     let t = &app.theme;
-    let area = super::overlay_area(f.area());
+    let area = super::overlay_area(crate::ui::overlay_screen(app, f.area()));
     let inner = super::dialog_frame(f, app, area, "Notifications", true);
     let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
     let [list_area, detail_area] =
@@ -102,8 +102,8 @@ pub fn render(f: &mut Frame, app: &App, s: &NotificationsState) {
         f.render_stateful_widget(
             List::new(items)
                 .block(pane(format!("Log ({})", list.len())))
-                .highlight_style(Style::new().bg(t.selection_bg).fg(t.selection_fg))
-                .highlight_symbol("▌"),
+                .highlight_style(crate::ui::list_highlight(t))
+                .highlight_symbol(crate::ui::LIST_SYMBOL),
             list_area,
             &mut state,
         );
@@ -140,16 +140,18 @@ pub fn render(f: &mut Frame, app: &App, s: &NotificationsState) {
         detail_area,
     );
 
-    f.render_widget(
-        Paragraph::new(super::hints_line(
-            t,
-            &[
-                ("↑↓", "select"),
-                ("g/G", "newest/oldest"),
-                ("C", "clear"),
-                ("Esc", "close"),
-            ],
-        )),
-        footer,
-    );
+    crate::ui::footer(f, t, footer, &hints(app, s));
+}
+
+pub fn hints(app: &App, _s: &NotificationsState) -> Vec<crate::ui::Hint> {
+    use crate::ui::hints as h;
+    if entries(app).is_empty() {
+        return h(&[("Esc", "close")]);
+    }
+    h(&[
+        ("↑↓", "select"),
+        ("g/G", "newest/oldest"),
+        ("C", "clear"),
+        ("Esc", "close"),
+    ])
 }

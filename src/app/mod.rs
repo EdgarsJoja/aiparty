@@ -43,9 +43,11 @@ mod cli_requests;
 mod copy_mode;
 mod delivery;
 mod mouse;
+mod search;
 mod selection;
 
 pub use copy_mode::CopyState;
+pub use search::SearchState;
 pub use selection::{Selection, line_of};
 
 /// Overlays, stacked: the last one receives input.
@@ -98,6 +100,8 @@ struct Waiter {
 
 const FRAME: Duration = Duration::from_millis(16);
 const TICK: Duration = Duration::from_millis(100);
+/// How long the frame flashes when a background tab starts needing you.
+const FLASH: Duration = Duration::from_millis(1200);
 
 pub struct App {
     pub cfg: Config,
@@ -128,6 +132,19 @@ pub struct App {
     pub selection: Option<Selection>,
     /// Keyboard copy mode, when on.
     pub copy: Option<CopyState>,
+    /// When a tab you weren't looking at started needing you (frame flash).
+    pub flash_since: Option<Instant>,
+    /// The title last given to the outer terminal.
+    term_title: String,
+    /// A tab being dragged along the tab bar with the mouse (its index).
+    tab_drag: Option<usize>,
+    /// aiparty runs for the first time (no config.toml before): the empty
+    /// workspace shows a welcome.
+    pub first_run: bool,
+    /// Which profiles' programs were found on PATH (by profile name).
+    pub installed: HashMap<String, bool>,
+    /// Git branch and changes of the tabs' folders.
+    pub git: crate::git::GitWatcher,
 }
 
 impl App {
@@ -137,6 +154,7 @@ impl App {
         state: Option<SavedState>,
         cli: &Cli,
         terminal: &DefaultTerminal,
+        first_run: bool,
     ) -> Result<App> {
         let themes = crate::theme::load_all(config_path.parent());
         let theme = themes
@@ -146,7 +164,7 @@ impl App {
             .unwrap_or_else(|| themes[0].clone());
         let keymap = Keymap::new(&cfg.keys);
         let size = terminal.size()?;
-        let (tx, rx) = channel();
+        let (tx, rx): (Sender<AppEvent>, Receiver<AppEvent>) = channel();
         let launch_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         let mut app = App {
             cfg,
@@ -160,7 +178,7 @@ impl App {
             passthrough: false,
             notifier: Notifier::default(),
             tick: 0,
-            tx,
+            tx: tx.clone(),
             rx: Some(rx),
             next_id: 1,
             pane: (24, 80),
@@ -175,9 +193,16 @@ impl App {
             next_msg_id: 0,
             selection: None,
             copy: None,
+            flash_since: None,
+            term_title: String::new(),
+            tab_drag: None,
+            first_run: false,
+            installed: HashMap::new(),
+            git: crate::git::GitWatcher::new(tx.clone()),
         };
         app.compute_pane();
         app.rebuild_regex_cache();
+        app.find_installed();
         match ipc::start(app.tx.clone()) {
             Ok(p) => app.socket = Some(p),
             Err(e) => tracing::error!("could not start the control socket: {e}"),
@@ -202,6 +227,9 @@ impl App {
                 }
                 ws.active_tab = sw.active_tab;
                 ws.clamp_active();
+                ws.panes = sw.panes.iter().filter_map(|&i| ws.tabs.get(i).map(|t| t.id)).collect();
+                ws.zoomed = sw.zoomed;
+                ws.sync_panes();
                 app.workspaces.push(ws);
             }
             app.active_ws = state.active_workspace.min(app.workspaces.len().saturating_sub(1));
@@ -228,13 +256,77 @@ impl App {
         }
         if app.workspaces.is_empty() {
             let dir = app.default_dir();
-            app.create_workspace("default", dir, &[app.default_profile()]);
+            // The first time, the welcome screen offers the agents instead.
+            let profiles = if first_run { vec![] } else { vec![app.default_profile()] };
+            app.create_workspace("default", dir, &profiles);
         }
+        app.first_run = first_run;
         app.ensure_started(app.active_ws);
         if let Some(t) = app.ws_mut().active_mut() {
             t.attention = false;
         }
         Ok(app)
+    }
+
+    /// An app for rendering tests: default config, no workspaces, no control
+    /// socket, nothing started, no git, a `w`×`h` screen.
+    #[cfg(test)]
+    pub fn for_test(w: u16, h: u16) -> App {
+        let mut cfg = Config::default();
+        cfg.general.default_shell = "/bin/sh".into();
+        let themes = crate::theme::builtin();
+        let theme = themes
+            .iter()
+            .find(|t| t.name == cfg.theme)
+            .cloned()
+            .unwrap_or_else(|| themes[0].clone());
+        let (tx, rx) = channel();
+        let mut app = App {
+            keymap: Keymap::new(&cfg.keys),
+            cfg,
+            config_path: std::env::temp_dir().join("aiparty-test-config.toml"),
+            themes,
+            theme,
+            workspaces: vec![],
+            active_ws: 0,
+            modes: vec![],
+            passthrough: false,
+            notifier: Notifier::default(),
+            tick: 0,
+            tx,
+            rx: Some(rx),
+            next_id: 1,
+            pane: (24, 80),
+            screen: Rect::new(0, 0, w, h),
+            should_quit: false,
+            dirty: true,
+            state_dirty: None,
+            regex_cache: HashMap::new(),
+            launch_dir: PathBuf::from("/srv/project"),
+            socket: None,
+            waiters: vec![],
+            next_msg_id: 0,
+            selection: None,
+            copy: None,
+            flash_since: None,
+            term_title: String::new(),
+            tab_drag: None,
+            first_run: false,
+            installed: HashMap::new(),
+            git: crate::git::GitWatcher::disabled(),
+        };
+        app.compute_pane();
+        app
+    }
+
+    /// Add a tab that runs nothing (tests).
+    #[cfg(test)]
+    pub fn add_test_tab(&mut self, ws: usize, title: &str, profile: &str, cwd: &str) -> &mut Tab {
+        let mut tab = Tab::new(self.alloc_id(), profile, PathBuf::from(cwd));
+        tab.title = title.to_string();
+        tab.status = AgentStatus::Idle;
+        self.workspaces[ws].tabs.push(tab);
+        self.workspaces[ws].tabs.last_mut().unwrap()
     }
 
     // ---------------------------------------------------------------- basics
@@ -284,10 +376,21 @@ impl App {
         self.pane = (l.pane_inner.height.max(1), l.pane_inner.width.max(1));
     }
 
+    /// Give every tab's terminal the size it is shown at: its pane in a split
+    /// view, the whole pane otherwise.
     fn resize_all(&mut self) {
-        let (rows, cols) = self.pane;
+        let pane = ui::main_layout(self.screen, self.cfg.appearance.show_status_bar).pane;
         for ws in &self.workspaces {
-            for tab in &ws.tabs {
+            let rects = ui::pane_rects(ws, pane);
+            for (ti, tab) in ws.tabs.iter().enumerate() {
+                let (rows, cols) = rects
+                    .iter()
+                    .find(|(i, _)| *i == ti)
+                    .map(|(_, r)| {
+                        let inner = ui::pane_inner(*r);
+                        (inner.height.max(1), inner.width.max(1))
+                    })
+                    .unwrap_or(self.pane);
                 if let Some(s) = &tab.session {
                     s.resize(rows, cols);
                 }
@@ -295,8 +398,78 @@ impl App {
         }
     }
 
+    /// After tabs or the split view changed: keep every split view consistent
+    /// and resize the terminals to their panes.
+    pub fn layout_changed(&mut self) {
+        let mut changed = false;
+        for ws in &mut self.workspaces {
+            changed |= ws.sync_panes();
+        }
+        if changed {
+            self.mark_state_dirty();
+        }
+        self.resize_all();
+        self.dirty = true;
+    }
+
+    /// Tab `ti` of workspace `wi` is on screen (the active tab or a pane).
+    pub fn is_visible(&self, wi: usize, ti: usize) -> bool {
+        wi == self.active_ws && self.workspaces[wi].visible_tabs().contains(&ti)
+    }
+
     pub fn mark_state_dirty(&mut self) {
         self.state_dirty.get_or_insert_with(Instant::now);
+    }
+
+    /// Look up each profile's program on PATH (shell profiles always count).
+    fn find_installed(&mut self) {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        self.installed = self
+            .cfg
+            .profiles
+            .iter()
+            .map(|p| {
+                let cmd = p.command.split_whitespace().next().unwrap_or("");
+                let found = cmd.is_empty()
+                    || if cmd.contains('/') {
+                        ui::input::expand_tilde(cmd).is_file()
+                    } else {
+                        dirs.iter().any(|d| d.join(cmd).is_file())
+                    };
+                (p.name.clone(), found)
+            })
+            .collect();
+    }
+
+    /// The profiles the welcome screen offers, in config order (number keys
+    /// 1–9 start them), and the one Enter starts: the first agent found on
+    /// PATH, or else the first profile.
+    pub fn welcome_choices(&self) -> (Vec<usize>, Option<usize>) {
+        let list: Vec<usize> = (0..self.cfg.profiles.len().min(9)).collect();
+        let found = |i: &usize| {
+            self.installed
+                .get(&self.cfg.profiles[*i].name)
+                .copied()
+                .unwrap_or(false)
+        };
+        let agent = list
+            .iter()
+            .copied()
+            .find(|i| found(i) && !self.cfg.profiles[*i].command.trim().is_empty());
+        (list.clone(), agent.or(list.first().copied()))
+    }
+
+    /// Start profile `pi` in a new tab of the current (empty) workspace.
+    fn start_from_welcome(&mut self, pi: usize) {
+        let Some(name) = self.cfg.profiles.get(pi).map(|p| p.name.clone()) else {
+            return;
+        };
+        let ws = self.active_ws;
+        let dir = self.workspaces[ws].root_dir.clone();
+        let idx = self.spawn_tab(ws, &name, dir);
+        self.first_run = false;
+        self.goto_tab(ws, idx);
     }
 
     fn rebuild_regex_cache(&mut self) {
@@ -328,6 +501,7 @@ impl App {
             }
         }
         self.rebuild_regex_cache();
+        self.find_installed();
         let old = self.pane;
         self.compute_pane();
         if old != self.pane {
@@ -434,6 +608,7 @@ impl App {
             self.start_session(t, &name);
         }
         self.workspaces[wi].tabs = tabs;
+        self.resize_all();
         self.dirty = true;
     }
 
@@ -574,6 +749,7 @@ impl App {
         let ws_name = self.workspaces[ws].name.clone();
         self.start_session(&mut tab, &ws_name);
         self.workspaces[ws].tabs[ti] = tab;
+        self.resize_all();
         self.mark_state_dirty();
     }
 
@@ -596,8 +772,57 @@ impl App {
         if let Some(t) = self.ws_mut().active_mut() {
             t.attention = false;
         }
+        // Copy mode belongs to the tab it was started in.
+        if self
+            .copy
+            .as_ref()
+            .is_some_and(|c| self.ws().active().is_none_or(|t| t.id != c.tab))
+        {
+            self.copy = None;
+            self.selection = None;
+        }
+        self.layout_changed();
         self.mark_state_dirty();
         self.dirty = true;
+    }
+
+    /// Git branch and changes of a folder, once read.
+    pub fn git_info(&self, dir: &std::path::Path) -> Option<&crate::git::GitInfo> {
+        self.git.get(dir)
+    }
+
+    /// The colour of the frame flash right now, if it is flashing.
+    pub fn attention_flash(&self) -> Option<Color> {
+        let e = self.flash_since?.elapsed();
+        // On and off every 200 ms (two ticks).
+        (e < FLASH && (e.as_millis() / 200) % 2 == 0).then_some(self.theme.warning)
+    }
+
+    /// Show the workspace and how many tabs need you in the outer terminal's
+    /// title (written after the next draw, only when it changes).
+    fn update_terminal_title(&mut self) {
+        if !self.cfg.appearance.terminal_title {
+            return;
+        }
+        let waiting: usize = self
+            .workspaces
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .filter(|t| {
+                t.status == AgentStatus::NeedsInput
+                    || (t.attention && matches!(t.status, AgentStatus::Exited(c) if c != 0))
+            })
+            .count();
+        let title = if waiting > 0 {
+            format!("({waiting}!) aiparty · {}", self.ws().name)
+        } else {
+            format!("aiparty · {}", self.ws().name)
+        };
+        if title != self.term_title {
+            let clean: String = title.chars().filter(|c| !c.is_control()).collect();
+            self.notifier.pending_terminal.push(format!("\x1b]2;{clean}\x07"));
+            self.term_title = title;
+        }
     }
 
     fn active_session(&self) -> Option<&PtySession> {
@@ -609,6 +834,10 @@ impl App {
     pub fn run(&mut self, terminal: &mut DefaultTerminal) -> Result<()> {
         let rx = self.rx.take().expect("run called twice");
         spawn_input_thread(self.tx.clone());
+        if self.cfg.appearance.terminal_title {
+            // Save the terminal's own title, to put it back on quit.
+            self.notifier.pending_terminal.push("\x1b[22;0t".into());
+        }
         let mut last_draw = Instant::now() - FRAME;
         let mut last_tick = Instant::now();
 
@@ -646,6 +875,11 @@ impl App {
                 last_tick = Instant::now();
                 self.on_tick();
             }
+        }
+        if !self.term_title.is_empty() {
+            let mut out = std::io::stdout();
+            let _ = out.write_all(b"\x1b[23;0t");
+            let _ = out.flush();
         }
         // Catch a `cd` from the last moments before quitting.
         self.track_dirs(Instant::now(), true);
@@ -706,13 +940,26 @@ impl App {
                     if let Some(s) = &self.workspaces[wi].tabs[ti].session {
                         s.clear_pending();
                     }
-                    let visible = wi == self.active_ws && ti == self.workspaces[wi].active_tab;
-                    if visible || matches!(self.modes.last(), Some(Mode::Manager(_))) {
+                    if self.workspaces[wi].tabs[ti]
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.scrollback() > 0)
+                    {
+                        self.workspaces[wi].tabs[ti].unseen_output = true;
+                    }
+                    if self.is_visible(wi, ti)
+                        || matches!(self.modes.last(), Some(Mode::Manager(_) | Mode::Overview(_)))
+                    {
                         self.dirty = true;
                     }
                 }
             }
             AppEvent::PtyExit(id, code) => self.on_exit(id, code),
+            AppEvent::Git(dir, info) => {
+                if self.git.update(dir, info) {
+                    self.dirty = true;
+                }
+            }
             AppEvent::Ipc(req, reply) => {
                 if let Some(r) = self.handle_ipc(req, &reply) {
                     let _ = reply.send(r);
@@ -724,7 +971,7 @@ impl App {
 
     fn on_exit(&mut self, id: TabId, code: i32) {
         let Some((wi, ti)) = self.locate(id) else { return };
-        let visible = wi == self.active_ws && ti == self.workspaces[wi].active_tab;
+        let visible = self.is_visible(wi, ti);
         let ws_name = self.workspaces[wi].name.clone();
         let tab = &mut self.workspaces[wi].tabs[ti];
         // Ignore the late exit of a process this tab already replaced or stopped.
@@ -764,11 +1011,15 @@ impl App {
         let mut events: Vec<(TabId, NotifyKind, bool, bool, String, String)> = vec![];
         let mut any_working = false;
         let mut changed = false;
+        let mut flash = false;
 
         let active_ws = self.active_ws;
+        let shown = self.ws().visible_tabs();
         for (wi, ws) in self.workspaces.iter_mut().enumerate() {
-            let active_tab = ws.active_tab;
             for (ti, tab) in ws.tabs.iter_mut().enumerate() {
+                if tab.session.as_ref().is_some_and(|s| s.scrollback() == 0) {
+                    tab.unseen_output = false;
+                }
                 let Some(s) = &tab.session else { continue };
                 if s.exited {
                     continue;
@@ -796,7 +1047,7 @@ impl App {
                 // A bell while working (it usually comes right after the output
                 // that asks for something) counts once the tab is quiet.
                 let bell = new != AgentStatus::Working && s.take_bell();
-                let visible = wi == active_ws && ti == active_tab;
+                let visible = wi == active_ws && shown.contains(&ti);
                 let profile_notify = self
                     .cfg
                     .profiles
@@ -833,6 +1084,9 @@ impl App {
                     if !visible {
                         tab.attention = true;
                         changed = true;
+                        if k == NotifyKind::NeedsInput {
+                            flash = true;
+                        }
                     }
                     events.push((tab.id, k, visible, profile_notify, title, body));
                 }
@@ -853,6 +1107,18 @@ impl App {
                 },
             );
             changed = true;
+        }
+        if flash && self.cfg.appearance.flash_attention && !self.notifier.dnd {
+            self.flash_since = Some(now);
+        }
+        if self.flash_since.is_some_and(|t| now.duration_since(t) < FLASH + TICK) {
+            changed = true;
+        }
+        self.update_terminal_title();
+        // Git status of the folders of this workspace's tabs.
+        let dirs: Vec<PathBuf> = self.ws().tabs.iter().map(|t| t.cwd.clone()).collect();
+        for d in dirs {
+            self.git.want(&d, now);
         }
         changed |= self.track_dirs(now, false);
         changed |= self.detect_agents(now);
@@ -894,10 +1160,34 @@ impl App {
             self.do_action(a);
             return;
         }
-        let Some(tab) = self.ws().active() else { return };
+        let Some(tab) = self.ws().active() else {
+            // An empty workspace: its welcome screen starts agents.
+            let (list, default) = self.welcome_choices();
+            match key.code {
+                KeyCode::Enter => {
+                    if let Some(pi) = default {
+                        self.start_from_welcome(pi);
+                    }
+                }
+                KeyCode::Char(c @ '1'..='9') => {
+                    if let Some(&pi) = list.get(c as usize - '1' as usize) {
+                        self.start_from_welcome(pi);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        };
         if matches!(tab.status, AgentStatus::Exited(_) | AgentStatus::Stopped) {
-            if key.code == KeyCode::Enter {
-                self.restart_active();
+            match key.code {
+                KeyCode::Enter => self.restart_active(),
+                // Scrolled back in a finished tab: back to its last screen.
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    if let Some(s) = self.active_session() {
+                        s.set_scrollback(0);
+                    }
+                }
+                _ => {}
             }
             return;
         }
@@ -927,6 +1217,7 @@ impl App {
             let first_line = text.lines().next().unwrap_or("");
             match mode {
                 Mode::Palette(s) => s.input.insert_str(first_line),
+                Mode::Help(s) if s.filtering => s.filter.insert_str(first_line),
                 Mode::Manager(s) if s.filtering => s.filter.insert_str(first_line),
                 Mode::NewTab(s) => {
                     if let Some(i) = s.focused_input() {
@@ -1041,16 +1332,7 @@ impl App {
             Action::CloseTab => {
                 let Some(tab) = self.ws().active() else { return };
                 let id = tab.id;
-                if tab.is_running() && self.cfg.general.confirm_close_running {
-                    let msg = format!("Close '{}'? The running process will be killed.", tab.title);
-                    self.modes.push(Mode::Confirm(ConfirmState::new(
-                        "Close tab",
-                        msg,
-                        ConfirmAction::CloseTab(id),
-                    )));
-                } else {
-                    self.close_tab(id);
-                }
+                self.request_close(id);
             }
             Action::RenameTab => {
                 let Some(tab) = self.ws().active() else { return };
@@ -1099,6 +1381,53 @@ impl App {
             Action::NextNeedsInput => self.jump_to_attention(),
             Action::TogglePassthrough => self.passthrough = !self.passthrough,
             Action::CopyMode => self.enter_copy_mode(),
+            // Upward: the newest match first, as the cursor starts at the bottom.
+            Action::Search => self.start_search(true),
+            Action::SplitPane => {
+                if self.ws().tabs.len() < 2 {
+                    let key = self.keymap.hint(Action::NewTab);
+                    self.notifier.toast(
+                        "Nothing to split with",
+                        &format!("open another tab first ({key})"),
+                        Level::Info,
+                    );
+                } else if !self.ws_mut().split_add() {
+                    let shown = self.ws().panes.len();
+                    let why = if shown >= crate::model::MAX_PANES {
+                        format!("{shown} panes is the most")
+                    } else {
+                        "every tab is already shown".into()
+                    };
+                    self.notifier.toast("Can't split further", &why, Level::Info);
+                }
+                self.layout_changed();
+            }
+            Action::ClosePane => {
+                if self.ws().is_split() {
+                    self.ws_mut().split_remove();
+                    self.on_tab_switched();
+                } else {
+                    self.no_split_toast();
+                }
+            }
+            Action::FocusNextPane => {
+                if self.ws().is_split() {
+                    self.ws_mut().focus_pane_step(1);
+                    self.on_tab_switched();
+                } else {
+                    self.no_split_toast();
+                }
+            }
+            Action::ZoomPane => {
+                if self.ws().is_split() {
+                    let ws = self.ws_mut();
+                    ws.zoomed = !ws.zoomed;
+                    self.mark_state_dirty();
+                    self.layout_changed();
+                } else {
+                    self.no_split_toast();
+                }
+            }
             Action::ScrollUp | Action::ScrollDown => {
                 let half = (self.pane.0 / 2).max(1) as usize;
                 if let Some(s) = self.active_session() {
@@ -1189,7 +1518,56 @@ impl App {
         self.dirty = true;
     }
 
+    /// Close a tab, asking first if its process runs (and the settings say so).
+    pub fn request_close(&mut self, id: TabId) {
+        let Some((wi, ti)) = self.locate(id) else { return };
+        let tab = &self.workspaces[wi].tabs[ti];
+        if tab.is_running() && self.cfg.general.confirm_close_running {
+            let msg = format!("Close '{}'? The running process will be killed.", tab.title);
+            self.modes.push(Mode::Confirm(ConfirmState::new(
+                "Close tab",
+                msg,
+                ConfirmAction::CloseTab(id),
+            )));
+        } else {
+            self.close_tab(id);
+        }
+    }
+
+    fn no_split_toast(&mut self) {
+        let key = self.keymap.hint(Action::SplitPane);
+        self.notifier.toast(
+            "No split view",
+            &format!("{key} shows another tab beside this one"),
+            Level::Info,
+        );
+    }
+
+    /// Act on toast `i`: open its tab (or the notification log) and take it down.
+    pub fn open_toast(&mut self, i: usize) {
+        let Some(toast) = self.notifier.toasts.get(i) else {
+            return;
+        };
+        let tab = toast.tab;
+        self.notifier.dismiss(i);
+        match tab.and_then(|id| self.locate(id)) {
+            Some((wi, ti)) => self.goto_tab(wi, ti),
+            None => self.do_action(Action::NotificationLog),
+        }
+    }
+
     fn jump_to_attention(&mut self) {
+        // The newest toast about a tab that still needs you goes first.
+        let toast = self.notifier.toasts.iter().rposition(|t| {
+            t.tab.and_then(|id| self.locate(id)).is_some_and(|(wi, ti)| {
+                let tab = &self.workspaces[wi].tabs[ti];
+                !self.is_visible(wi, ti) && (tab.attention || tab.status == AgentStatus::NeedsInput)
+            })
+        });
+        if let Some(i) = toast {
+            self.open_toast(i);
+            return;
+        }
         let mut order = vec![];
         let n = self.workspaces.len();
         for k in 0..n {

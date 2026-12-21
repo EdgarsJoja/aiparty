@@ -53,9 +53,18 @@ pub fn handle_confirm(app: &mut App, s: &mut ConfirmState, key: KeyEvent) -> Mod
     }
 }
 
+pub fn confirm_hints(s: &ConfirmState) -> Vec<crate::ui::Hint> {
+    crate::ui::hints(&[
+        ("y", "yes"),
+        ("n/Esc", "no"),
+        ("←→", "choose"),
+        ("Enter", if s.yes { "yes" } else { "no" }),
+    ])
+}
+
 pub fn render_confirm(f: &mut Frame, app: &App, s: &ConfirmState) {
     let t = &app.theme;
-    let area = crate::ui::centered(f.area(), 56, 7);
+    let area = crate::ui::centered(crate::ui::overlay_screen(app, f.area()), 56, 7);
     let inner = crate::ui::dialog_frame(f, app, area, &s.title, true);
     let [msg, buttons] = Layout::vertical([Constraint::Min(2), Constraint::Length(1)]).areas(inner);
     f.render_widget(
@@ -64,23 +73,10 @@ pub fn render_confirm(f: &mut Frame, app: &App, s: &ConfirmState) {
             .wrap(Wrap { trim: true }),
         msg,
     );
-    let btn = |text: &str, focused: bool, danger: bool| {
-        if focused {
-            Span::styled(
-                format!(" {text} "),
-                Style::new()
-                    .bg(if danger { t.error } else { t.accent })
-                    .fg(t.on(if danger { t.error } else { t.accent }))
-                    .bold(),
-            )
-        } else {
-            Span::styled(format!(" {text} "), Style::new().fg(t.muted))
-        }
-    };
     let line = Line::from(vec![
-        btn("Yes (y)", s.yes, true),
+        crate::ui::button(t, "Yes (y)", s.yes, true),
         Span::raw("   "),
-        btn("No (n)", !s.yes, false),
+        crate::ui::button(t, "No (n)", !s.yes, false),
     ])
     .alignment(Alignment::Center);
     f.render_widget(Paragraph::new(line), buttons);

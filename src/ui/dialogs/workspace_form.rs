@@ -181,7 +181,7 @@ pub fn render_workspace_form(f: &mut Frame, app: &App, s: &WorkspaceFormState) {
     } else {
         ("New workspace", s.profiles.len() as u16 + 16)
     };
-    let area = crate::ui::centered(f.area(), 68, height);
+    let area = crate::ui::centered(crate::ui::overlay_screen(app, f.area()), 68, height);
     let inner = crate::ui::dialog_frame(f, app, area, title, true);
     let [
         name_area,
@@ -291,24 +291,27 @@ pub fn render_workspace_form(f: &mut Frame, app: &App, s: &WorkspaceFormState) {
         let mut state = ListState::default().with_selected((s.focus == LAST_STOP).then_some(s.list_sel));
         f.render_stateful_widget(
             List::new(items)
-                .highlight_style(Style::new().bg(t.selection_bg))
-                .highlight_symbol("▌"),
+                .highlight_style(crate::ui::list_highlight(t))
+                .highlight_symbol(crate::ui::LIST_SYMBOL),
             last_area,
             &mut state,
         );
     }
     error_line(f, app, err_area, &s.error);
-    f.render_widget(
-        Paragraph::new(crate::ui::hints_line(
-            t,
-            &[
-                ("Tab", "next"),
-                ("Ctrl+O", "browse"),
-                ("Space", "toggle"),
-                ("Enter", if editing { "save" } else { "create" }),
-                ("Esc", "cancel"),
-            ],
-        )),
-        footer,
-    );
+    crate::ui::footer(f, t, footer, &workspace_form_hints(s));
+}
+
+pub fn workspace_form_hints(s: &WorkspaceFormState) -> Vec<crate::ui::Hint> {
+    use crate::ui::hints as h;
+    let submit = if s.editing.is_some() { "save" } else { "create" };
+    let mut v = match s.focus {
+        1 => h(&[("Enter", submit), ("Tab", "complete / next"), ("Ctrl+O", "browse")]),
+        2 => h(&[("Enter", "browse"), ("Tab", "next")]),
+        APPROVAL_STOP => h(&[("Space/←→", "change"), ("Enter", submit), ("Tab", "next")]),
+        LAST_STOP if s.editing.is_some() => h(&[("Space", "toggle"), ("Enter", submit), ("Tab", "next")]),
+        LAST_STOP => h(&[("↑↓", "choose"), ("Space", "tick"), ("Enter", submit), ("Tab", "next")]),
+        _ => h(&[("Enter", submit), ("Tab", "next"), ("Ctrl+O", "browse")]),
+    };
+    v.extend(h(&[("Esc", "cancel")]));
+    v
 }

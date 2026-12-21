@@ -230,7 +230,7 @@ pub fn handle_key(app: &mut App, s: &mut DirPickerState, key: KeyEvent) -> ModeR
 
 pub fn render(f: &mut Frame, app: &App, s: &DirPickerState) {
     let t = &app.theme;
-    let area = super::centered(f.area(), 72, 26);
+    let area = super::centered(crate::ui::overlay_screen(app, f.area()), 72, 26);
     let inner = super::dialog_frame(f, app, area, "Choose folder", true);
     let [path_area, filter_area, list_area, err_area, footer] = Layout::vertical([
         Constraint::Length(1),
@@ -289,14 +289,7 @@ pub fn render(f: &mut Frame, app: &App, s: &DirPickerState) {
             ])),
             Row::Dir(e, hl) => {
                 let mut spans = vec![Span::raw("   ")];
-                for (i, c) in s.entries[*e].chars().enumerate() {
-                    let st = if hl.contains(&i) {
-                        Style::new().fg(t.accent).bold()
-                    } else {
-                        Style::new().fg(t.fg)
-                    };
-                    spans.push(Span::styled(c.to_string(), st));
-                }
+                spans.extend(super::fuzzy_spans(&s.entries[*e], hl, Style::new().fg(t.fg), t));
                 spans.push(Span::styled("/", Style::new().fg(t.muted)));
                 ListItem::new(Line::from(spans))
             }
@@ -305,8 +298,8 @@ pub fn render(f: &mut Frame, app: &App, s: &DirPickerState) {
     let mut state = ListState::default().with_selected(Some(s.selected.min(rows.len().saturating_sub(1))));
     f.render_stateful_widget(
         List::new(items)
-            .highlight_style(Style::new().bg(t.selection_bg))
-            .highlight_symbol("▌"),
+            .highlight_style(crate::ui::list_highlight(t))
+            .highlight_symbol(crate::ui::LIST_SYMBOL),
         list_area,
         &mut state,
     );
@@ -329,19 +322,29 @@ pub fn render(f: &mut Frame, app: &App, s: &DirPickerState) {
             err_area,
         );
     }
-    let hints: &[(&str, &str)] = if s.path_mode() {
-        &[("Tab", "complete"), ("Enter", "go"), ("Esc", "clear")]
-    } else {
-        &[
-            ("↑↓", "move"),
-            ("Enter/→", "open"),
-            ("←", "parent"),
-            ("type", "filter"),
-            ("/ ~", "path"),
-            ("Esc", "cancel"),
-        ]
-    };
-    f.render_widget(Paragraph::new(super::hints_line(t, hints)), footer);
+    crate::ui::footer(f, t, footer, &hints(s));
+}
+
+pub fn hints(s: &DirPickerState) -> Vec<crate::ui::Hint> {
+    use crate::ui::hints as h;
+    let rows = s.rows();
+    let row = rows.get(s.selected.min(rows.len().saturating_sub(1)));
+    let filter_empty = s.filter.value.is_empty();
+    let mut v = h(&[("↑↓", "move")]);
+    match row {
+        Some(Row::UseThis) => v.extend(h(&[("Enter", "use this folder")])),
+        Some(Row::Parent) => v.extend(h(&[("Enter", "parent folder")])),
+        Some(Row::Dir(..)) => v.extend(h(&[("Enter/→", "open")])),
+        Some(Row::GoTo) => v.extend(h(&[("Enter", "go there")])),
+        None => {}
+    }
+    if s.path_mode() {
+        v.extend(h(&[("Tab", "complete")]));
+    } else if filter_empty {
+        v.extend(h(&[("←", "parent"), ("type", "to filter"), ("/ ~", "path")]));
+    }
+    v.extend(h(&[("Esc", if filter_empty { "cancel" } else { "clear" })]));
+    v
 }
 
 #[cfg(test)]

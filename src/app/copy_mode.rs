@@ -4,6 +4,7 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::App;
+use super::search::SearchState;
 use super::selection::{Pos, Selection, history_len, line_cells, line_of};
 use crate::action::Action;
 use crate::event::TabId;
@@ -12,6 +13,8 @@ use crate::event::TabId;
 pub struct CopyState {
     pub tab: TabId,
     pub cursor: Pos,
+    /// Searching (`/`, `?`), or showing the matches of the last search.
+    pub search: Option<SearchState>,
 }
 
 enum Motion {
@@ -51,6 +54,7 @@ impl App {
         self.copy = Some(CopyState {
             tab: tab_id,
             cursor: (line_of(row, scroll), 0),
+            search: None,
         });
     }
 
@@ -68,7 +72,12 @@ impl App {
             self.copy = None;
             return;
         }
-        let page = i64::from(self.pane.0.max(2)) - 1;
+        if self.search_key(&key) {
+            return;
+        }
+        let Some(st) = self.copy.clone() else { return };
+        let rows = self.active_session().map(|s| s.size().0).unwrap_or(self.pane.0);
+        let page = i64::from(rows.max(2)) - 1;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let motion = match key.code {
             KeyCode::Left if ctrl => Some(Motion::WordPrev),
@@ -133,6 +142,8 @@ impl App {
                     }
                 }
             }
+            KeyCode::Char('/') => self.start_search(false),
+            KeyCode::Char('?') => self.start_search(true),
             KeyCode::Char('c' | 'C') if ctrl => self.copy_selection_and_exit(st),
             KeyCode::Char('y') | KeyCode::Enter => self.copy_selection_and_exit(st),
             KeyCode::Esc if self.selection.is_some() => self.selection = None,
@@ -140,6 +151,10 @@ impl App {
             _ => {
                 // Any other bound shortcut leaves copy mode and does its thing.
                 if let Some(a) = self.keymap.lookup(&key) {
+                    if a == Action::Search {
+                        self.start_search(true);
+                        return;
+                    }
                     self.exit_copy_mode();
                     if a != Action::CopyMode {
                         self.do_action(a);
@@ -235,19 +250,33 @@ impl App {
                 }
             }
         }
-        line = line.clamp(top, rows - 1);
-        st.cursor = (line, col.min(cols - 1));
-        // Scroll the view just enough to show the cursor.
-        let scroll = parser.screen().scrollback() as i64;
-        let scroll = if line < -scroll {
-            -line
-        } else if line >= rows - scroll {
-            rows - 1 - line
-        } else {
-            scroll
-        };
-        parser.screen_mut().set_scrollback(scroll.max(0) as usize);
         drop(parser);
+        st.cursor = (line, col);
+        self.copy = Some(st);
+        self.copy_goto((line, col));
+    }
+
+    /// Put the copy cursor at `pos` (clamped to the history and screen) and
+    /// scroll the view just enough to show it.
+    pub(super) fn copy_goto(&mut self, pos: Pos) {
+        let Some(mut st) = self.copy.take() else { return };
+        if let Some(session) = self.active_session() {
+            let mut parser = session.parser.lock().unwrap_or_else(|e| e.into_inner());
+            let (rows, cols) = parser.screen().size();
+            let (rows, cols) = (i64::from(rows.get()), cols.get());
+            let top = -(history_len(&mut parser) as i64);
+            let line = pos.0.clamp(top, rows - 1);
+            st.cursor = (line, pos.1.min(cols - 1));
+            let scroll = parser.screen().scrollback() as i64;
+            let scroll = if line < -scroll {
+                -line
+            } else if line >= rows - scroll {
+                rows - 1 - line
+            } else {
+                scroll
+            };
+            parser.screen_mut().set_scrollback(scroll.max(0) as usize);
+        }
         if let Some(sel) = self.selection.as_mut().filter(|s| s.tab == st.tab) {
             sel.head = st.cursor;
         }

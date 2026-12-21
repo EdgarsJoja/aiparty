@@ -13,6 +13,9 @@ pub mod tabbar;
 pub mod terminal_view;
 pub mod toast;
 
+#[cfg(test)]
+mod snapshot_tests;
+
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
@@ -53,6 +56,53 @@ pub fn main_layout(area: Rect, show_status: bool) -> MainLayout {
     }
 }
 
+/// Panes narrower than this stack vertically instead of side by side.
+const MIN_PANE_W: u16 = 40;
+
+/// How `n` panes share `area`: two side by side, three as one large pane on
+/// the left and two stacked on the right, four as a 2×2 grid. On a narrow
+/// screen they stack.
+pub fn split_rects(area: Rect, n: usize) -> Vec<Rect> {
+    let wide = area.width / 2 >= MIN_PANE_W;
+    let halves = |a: Rect, horizontal: bool| -> [Rect; 2] {
+        let c = [Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)];
+        if horizontal {
+            Layout::horizontal(c).areas(a)
+        } else {
+            Layout::vertical(c).areas(a)
+        }
+    };
+    match n {
+        0 | 1 => vec![area],
+        2 => halves(area, wide).to_vec(),
+        3 if wide => {
+            let [l, r] = halves(area, true);
+            let [rt, rb] = halves(r, false);
+            vec![l, rt, rb]
+        }
+        4 if wide => {
+            let [l, r] = halves(area, true);
+            let [lt, lb] = halves(l, false);
+            let [rt, rb] = halves(r, false);
+            vec![lt, rt, lb, rb]
+        }
+        _ => Layout::vertical(vec![Constraint::Ratio(1, n as u32); n])
+            .split(area)
+            .to_vec(),
+    }
+}
+
+/// The inside of a pane's border.
+pub fn pane_inner(r: Rect) -> Rect {
+    Rect::new(r.x + 1, r.y + 1, r.width.saturating_sub(2), r.height.saturating_sub(2))
+}
+
+/// Where each tab on screen in workspace `ws` goes: (tab index, pane rect).
+pub fn pane_rects(ws: &crate::model::Workspace, pane: Rect) -> Vec<(usize, Rect)> {
+    let tabs = ws.visible_tabs();
+    tabs.iter().copied().zip(split_rects(pane, tabs.len())).collect()
+}
+
 pub fn border_type(style: BorderStyle) -> BorderType {
     match style {
         BorderStyle::Rounded => BorderType::Rounded,
@@ -85,6 +135,16 @@ pub fn overlay_area(area: Rect) -> Rect {
     )
 }
 
+/// The screen less the status bar. Overlays stay above it, so the bar (and
+/// the overlay's key hints in it) is always visible.
+pub fn overlay_screen(app: &App, screen: Rect) -> Rect {
+    let mut r = screen;
+    if app.cfg.appearance.show_status_bar && r.height > 1 {
+        r.height -= 1;
+    }
+    r
+}
+
 /// Clear `area` and draw a dialog frame; returns the inner area.
 pub fn dialog_frame(f: &mut Frame, app: &App, area: Rect, title: &str, focused: bool) -> Rect {
     let t = &app.theme;
@@ -103,17 +163,109 @@ pub fn dialog_frame(f: &mut Frame, app: &App, area: Rect, title: &str, focused: 
     inner
 }
 
-/// A row of "key action" hints, e.g. for dialog footers.
-pub fn hints_line<'a>(t: &Theme, hints: &[(&str, &str)]) -> Line<'a> {
+/// A key hint: the keys, then what they do.
+pub type Hint = (String, String);
+
+/// Hints from string pairs.
+pub fn hints(list: &[(&str, &str)]) -> Vec<Hint> {
+    list.iter().map(|(k, a)| (k.to_string(), a.to_string())).collect()
+}
+
+/// What the keys do in an overlay, most important first. The dialog's footer
+/// and the status bar both show this list, so they always agree.
+pub fn mode_hints(app: &App, mode: &Mode) -> Vec<Hint> {
+    match mode {
+        Mode::Manager(s) => manager::hints(app, s),
+        Mode::Settings(s) => settings::hints(app, s),
+        Mode::Palette(s) => palette::hints(app, s),
+        Mode::Help(s) => help::hints(s),
+        Mode::NewTab(s) => dialogs::new_tab_hints(s),
+        Mode::ChangeAgent(_) => dialogs::change_agent_hints(),
+        Mode::WorkspaceForm(s) => dialogs::workspace_form_hints(s),
+        Mode::DirPicker(s) => dir_picker::hints(s),
+        Mode::Rename(_) => dialogs::rename_hints(),
+        Mode::Confirm(s) => dialogs::confirm_hints(s),
+        Mode::ProfileEditor(s) => dialogs::profile_editor_hints(s),
+        Mode::Board(s) => board::hints(app, s),
+        Mode::Compose(s) => dialogs::compose_hints(s),
+        Mode::Overview(s) => overview::hints(app, s),
+        Mode::Notifications(s) => notifications::hints(app, s),
+    }
+}
+
+/// Hints that fit in `width` columns, in order; the rest are dropped (the
+/// first hints are the important ones), with "…" when something was.
+pub fn hints_fit<'a>(t: &Theme, hints: &[Hint], width: usize) -> Line<'a> {
+    use unicode_width::UnicodeWidthStr;
     let mut spans = vec![];
+    let mut used = 0;
     for (i, (k, a)) in hints.iter().enumerate() {
-        if i > 0 {
-            spans.push(Span::styled("  ", Style::new()));
+        let gap = if i > 0 { 2 } else { 0 };
+        let w = gap + k.width() + 1 + a.width();
+        // Leave room for the "…" unless this is the last hint.
+        let reserve = if i + 1 < hints.len() { 2 } else { 0 };
+        if used + w + reserve > width {
+            if i > 0 {
+                spans.push(Span::styled(" …", Style::new().fg(t.muted)));
+            }
+            break;
+        }
+        if gap > 0 {
+            spans.push(Span::raw("  "));
         }
         spans.push(Span::styled(k.to_string(), Style::new().fg(t.accent).bold()));
         spans.push(Span::styled(format!(" {a}"), Style::new().fg(t.muted)));
+        used += w;
     }
     Line::from(spans)
+}
+
+/// The footer of a dialog: its key hints, as many as fit.
+pub fn footer(f: &mut Frame, t: &Theme, area: Rect, hints: &[Hint]) {
+    f.render_widget(
+        ratatui::widgets::Paragraph::new(hints_fit(t, hints, area.width as usize)),
+        area,
+    );
+}
+
+/// Style of the selected row in every list (the bar symbol is `LIST_SYMBOL`).
+/// Background only, so highlighted matches in the row keep their colour.
+pub fn list_highlight(t: &Theme) -> Style {
+    Style::new().bg(t.selection_bg)
+}
+
+pub const LIST_SYMBOL: &str = "▌";
+
+/// `text` with the characters at `matched` (char indices, from the fuzzy
+/// matcher) highlighted, the same way in every list.
+pub fn fuzzy_spans<'a>(text: &str, matched: &[usize], base: Style, t: &Theme) -> Vec<Span<'a>> {
+    let hl = base.fg(t.accent).bold();
+    let mut spans: Vec<Span<'a>> = vec![];
+    let mut run = String::new();
+    let mut run_hl = false;
+    for (i, c) in text.chars().enumerate() {
+        let is = matched.contains(&i);
+        if is != run_hl && !run.is_empty() {
+            spans.push(Span::styled(std::mem::take(&mut run), if run_hl { hl } else { base }));
+        }
+        run_hl = is;
+        run.push(c);
+    }
+    if !run.is_empty() {
+        spans.push(Span::styled(run, if run_hl { hl } else { base }));
+    }
+    spans
+}
+
+/// A button. The focused one is filled (in the error colour for a dangerous
+/// action); the others show their label in that colour.
+pub fn button<'a>(t: &Theme, label: &str, focused: bool, danger: bool) -> Span<'a> {
+    let c = if danger { t.error } else { t.accent };
+    if focused {
+        Span::styled(format!(" {label} "), Style::new().bg(c).fg(t.on(c)).bold())
+    } else {
+        Span::styled(format!(" {label} "), Style::new().fg(c))
+    }
 }
 
 pub const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -147,9 +299,6 @@ pub fn render(f: &mut Frame, app: &App) {
     let layout = main_layout(area, app.cfg.appearance.show_status_bar);
     tabbar::render(f, app, layout.tabbar);
     terminal_view::render_pane(f, app, layout.pane);
-    if let Some(s) = layout.status {
-        statusbar::render(f, app, s);
-    }
     for mode in &app.modes {
         dim_backdrop(f.buffer_mut(), &app.theme, app.cfg.appearance.backdrop_dim);
         match mode {
@@ -169,6 +318,10 @@ pub fn render(f: &mut Frame, app: &App) {
             Mode::Overview(s) => overview::render(f, app, s),
             Mode::Notifications(s) => notifications::render(f, app, s),
         }
+    }
+    // Last, so overlays never dim or cover it.
+    if let Some(s) = layout.status {
+        statusbar::render(f, app, s);
     }
     toast::render(f, app);
 }
@@ -240,6 +393,24 @@ mod tests {
         assert_eq!(l.pane_inner.height, 20);
         let l = main_layout(Rect::new(0, 0, 80, 24), false);
         assert_eq!(l.pane_inner.height, 21);
+    }
+
+    #[test]
+    fn split_rects_share_the_pane() {
+        let area = Rect::new(0, 1, 120, 30);
+        assert_eq!(split_rects(area, 1), vec![area]);
+        let two = split_rects(area, 2);
+        assert_eq!(two, vec![Rect::new(0, 1, 60, 30), Rect::new(60, 1, 60, 30)]);
+        let three = split_rects(area, 3);
+        assert_eq!(three[0], Rect::new(0, 1, 60, 30));
+        assert_eq!(three[1], Rect::new(60, 1, 60, 15));
+        assert_eq!(three[2], Rect::new(60, 16, 60, 15));
+        let four = split_rects(area, 4);
+        assert_eq!(four[3], Rect::new(60, 16, 60, 15));
+        // narrow: stacked
+        let narrow = split_rects(Rect::new(0, 0, 70, 30), 3);
+        assert!(narrow.iter().all(|r| r.width == 70));
+        assert_eq!(narrow.iter().map(|r| r.height).sum::<u16>(), 30);
     }
 
     #[test]

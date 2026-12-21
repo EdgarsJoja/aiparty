@@ -78,6 +78,36 @@ fn state_icon(m: &MsgState) -> &'static str {
     }
 }
 
+pub fn hints(app: &App, s: &BoardState) -> Vec<crate::ui::Hint> {
+    use crate::ui::hints as h;
+    let mut v = vec![];
+    if s.notes {
+        if !app.ws().notes.is_empty() {
+            v.extend(h(&[("↑↓", "select"), ("d", "delete note")]));
+        }
+        v.extend(h(&[("Tab", "messages"), ("c", "compose"), ("Esc", "close")]));
+        return v;
+    }
+    let msgs = messages(app);
+    let selected = msgs.get(s.selected(&msgs).0);
+    if msgs.len() > 1 {
+        v.extend(h(&[("↑↓", "select")]));
+    }
+    match selected.map(|m| &m.state) {
+        Some(MsgState::AwaitingApproval) => v.extend(h(&[("a", "approve"), ("x", "reject")])),
+        Some(MsgState::Queued) => v.extend(h(&[("x", "cancel")])),
+        _ => {}
+    }
+    if msgs.iter().filter(|m| m.state == MsgState::AwaitingApproval).count() > 1 {
+        v.extend(h(&[("A", "approve all")]));
+    }
+    if s.max_scroll.get() > 0 {
+        v.extend(h(&[("PgUp/PgDn", "scroll")]));
+    }
+    v.extend(h(&[("c", "compose"), ("Tab", "notes"), ("Esc", "close")]));
+    v
+}
+
 pub fn handle_key(app: &mut App, s: &mut BoardState, key: KeyEvent) -> ModeResult {
     let wi = app.active_ws;
     let msgs = messages(app);
@@ -148,7 +178,7 @@ pub fn handle_key(app: &mut App, s: &mut BoardState, key: KeyEvent) -> ModeResul
 
 pub fn render(f: &mut Frame, app: &App, s: &BoardState) {
     let t = &app.theme;
-    let area = super::overlay_area(f.area());
+    let area = super::overlay_area(crate::ui::overlay_screen(app, f.area()));
     let ws_name = app.ws().name.clone();
     let inner = super::dialog_frame(f, app, area, &format!("Message board · {ws_name}"), true);
     let [body, footer] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
@@ -220,8 +250,8 @@ pub fn render(f: &mut Frame, app: &App, s: &BoardState) {
         f.render_stateful_widget(
             List::new(items)
                 .block(block)
-                .highlight_style(Style::new().bg(t.selection_bg).fg(t.selection_fg))
-                .highlight_symbol("▌"),
+                .highlight_style(crate::ui::list_highlight(t))
+                .highlight_symbol(crate::ui::LIST_SYMBOL),
             left,
             &mut state,
         );
@@ -340,25 +370,5 @@ pub fn render(f: &mut Frame, app: &App, s: &BoardState) {
         f.render_widget(Paragraph::new(lines).block(block), notes_area);
     }
 
-    let hints: &[(&str, &str)] = if s.notes {
-        &[
-            ("↑↓", "select"),
-            ("d", "delete note"),
-            ("Tab", "messages"),
-            ("c", "compose"),
-            ("Esc", "close"),
-        ]
-    } else {
-        &[
-            ("↑↓", "select"),
-            ("PgUp/PgDn", "scroll"),
-            ("a", "approve"),
-            ("A", "approve all"),
-            ("x", "reject/cancel"),
-            ("c", "compose"),
-            ("Tab", "notes"),
-            ("Esc", "close"),
-        ]
-    };
-    f.render_widget(Paragraph::new(super::hints_line(t, hints)), footer);
+    crate::ui::footer(f, t, footer, &hints(app, s));
 }

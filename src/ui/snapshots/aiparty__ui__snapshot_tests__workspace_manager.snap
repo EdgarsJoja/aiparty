@@ -1,0 +1,24 @@
+---
+source: src/ui/snapshot_tests.rs
+expression: screen(&app)
+---
+ ╭ Workspaces ────────────────────────────────────────────────────────────────────────────────────╮ 
+╭│  / press / to filter                 ╭ Preview ──────────────────────────────────────────────╮ │╮
+││ ──────────────────────────────────── │api                                                    │ ││
+││ ▌● api                     4 tabs !  │/srv/project · created just now                        │ ││
+││    web                      1 tab !  │                                                       │ ││
+││                                      │tabs: ● planner  ⠋ coder  ! coder  ✕ shell             │ ││
+││                                      │                                                       │ ││
+││                                      │                                                       │ ││
+││                                      │                                                       │ ││
+││                                      │                                                       │ ││
+││                                      │                                                       │ ││
+││                                      │                                                       │ ││
+││                                      │                                                       │ ││
+││                                      │                                                       │ ││
+││                                      │                                                       │ ││
+││                                      │                                                       │ ││
+││                                      ╰───────────────────────────────────────────────────────╯ ││
+││ ↑↓/jk move  Enter open  n new  e edit  d delete  / filter  Esc close                           ││
+╰╰────────────────────────────────────────────────────────────────────────────────────────────────╯╯
+ WORKSPACES                    ↑↓/jk move  Enter open  n new  e edit  d delete  / filter  Esc close

@@ -26,3 +26,6 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = true
+
+[dev-dependencies]
+insta = "1.49.0"

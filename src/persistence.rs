@@ -26,6 +26,11 @@ pub struct SavedWorkspace {
     pub notes: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<bool>,
+    /// Split view: indices of the tabs shown side by side.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panes: Vec<usize>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub zoomed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -56,6 +61,12 @@ pub fn snapshot(workspaces: &[Workspace], active: usize) -> SavedState {
                 created_at: w.created_at,
                 notes: w.notes.clone(),
                 approval: w.approval,
+                panes: w
+                    .panes
+                    .iter()
+                    .filter_map(|id| w.tabs.iter().position(|t| t.id == *id))
+                    .collect(),
+                zoomed: w.zoomed,
                 tabs: w
                     .tabs
                     .iter()

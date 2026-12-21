@@ -1,0 +1,32 @@
+---
+source: src/ui/snapshot_tests.rs
+expression: screen(&app)
+---
+ ◆ a┌ Settings ──────────────────────────────────────────────────────────────────────────────────────────┐1/2 
+┌ ✻ │ ┌────────────────────┐ ┌ Appearance ─────────────────────────────────────────────────────────────┐ │───┐
+│   │ │  General           │ │ Theme                                  ‹ catppuccin-mocha ›             │ │   │
+│   │ │  Notifications     │ │ Border style                           ‹ plain ›                        │ │   │
+│   │ │  Messaging         │ │ ASCII icons (no Unicode symbols)       [ ] off                          │ │   │
+│   │ │▌ Appearance        │ │ Show status bar                        [✓] on                           │ │   │
+│   │ │  Agent profiles    │ │ Dim background behind popups           ‹ 40% ›                          │ │   │
+│   │ │  Keybindings       │ │ Flash the frame when a tab needs you   [✓] on                           │ │   │
+│   │ │                    │ │ Show status in the terminal title      [✓] on                           │ │   │
+│   │ │                    │ │                                                                         │ │   │
+│   │ │                    │ │                                                                         │ │   │
+│   │ │                    │ │ Preview:  ██ accent  ██ info  ██ success  ██ warning  ██ error          │ │   │
+│   │ │                    │ │                                                                         │ │   │
+│   │ │                    │ │ Terminal:   0 ██   1 ██   2 ██   3 ██   4 ██   5 ██   6 ██   7 ██       │ │   │
+│   │ │                    │ │             8 ██   9 ██  10 ██  11 ██  12 ██  13 ██  14 ██  15 ██       │ │   │
+│   │ │                    │ │                                                                         │ │   │
+│   │ │                    │ │ Tip: drop custom themes into ~/.config/aiparty/themes/*.toml            │ │   │
+│   │ │                    │ │                                                                         │ │   │
+│   │ │                    │ │                                                                         │ │   │
+│   │ │                    │ │                                                                         │ │   │
+│   │ │                    │ │                                                                         │ │   │
+│   │ │                    │ │                                                                         │ │   │
+│   │ │                    │ │                                                                         │ │   │
+│   │ │                    │ │                                                                         │ │   │
+│   │ └────────────────────┘ └─────────────────────────────────────────────────────────────────────────┘ │   │
+│   │ ↑↓ category  →/Enter options  Esc close                                                            │   │
+└───└────────────────────────────────────────────────────────────────────────────────────────────────────┘───┘
+ SETTINGS                                                             ↑↓ category  →/Enter options  Esc close

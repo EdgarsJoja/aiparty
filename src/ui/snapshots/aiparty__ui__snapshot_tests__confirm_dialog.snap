@@ -1,0 +1,18 @@
+---
+source: src/ui/snapshot_tests.rs
+expression: screen(&app)
+---
+ ◆ api    1 ● planner   2 ⠋ coder ·api   3 ! coder ·web  ›         ! web 1  1/2 
+╭ ✻ planner ───────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│           ╭ Close tab ───────────────────────────────────────────╮           │
+│           │ Close 'planner'? The running process will be killed. │           │
+│           │                                                      │           │
+│           │                                                      │           │
+│           │                                                      │           │
+│           │                  Yes (y)     No (n)                  │           │
+│           ╰──────────────────────────────────────────────────────╯           │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+ CONFIRM                                   y yes  n/Esc no  ←→ choose  Enter no

@@ -89,15 +89,10 @@ fn open_picker(value: &str) -> ModeResult {
 /// The "Browse…" button shown under a directory field.
 fn browse_button(f: &mut Frame, app: &App, area: Rect, focused: bool) {
     let t = &app.theme;
-    let (marker, style) = if focused {
-        ("▌ ", Style::new().bg(t.accent).fg(t.accent_fg).bold())
-    } else {
-        ("  ", Style::new().fg(t.accent))
-    };
     f.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(marker, Style::new().fg(t.accent)),
-            Span::styled(" Browse… ", style),
+            Span::styled(if focused { "▌ " } else { "  " }, Style::new().fg(t.accent)),
+            crate::ui::button(t, "Browse…", focused, false),
             Span::styled("  choose the folder interactively (Ctrl+O)", Style::new().fg(t.muted)),
         ])),
         area,

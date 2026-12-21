@@ -116,8 +116,13 @@ Rename, Confirm, ProfileEditor, Compose, ChangeAgent); the last one receives inp
 ```
 
 - **Tab bar**: the workspace name on the left (`◆`), then numbered tabs. On the right is `N/M` (the workspace position), preceded by the names of other workspaces that need you, as many as fit (`! api 2 · web +1  1/3`, where the number counts tabs waiting for input). A tab that has been working for 10 s or more shows for how long (`coder 4m`). The active tab uses the theme's `tab_active_bg`/`tab_active_fg` slots. The icon shows the status: `○` starting, spinner = working, `●` idle (green when something happened while you weren't looking), `!` needs input in a warning colour, `◌` exited cleanly, `✕` crashed. `✉N` counts messages waiting for approval. Every icon has an ASCII fallback. Tabs that overflow scroll, with `‹ ›` markers.
-- **Terminal frame**: the active tab's icon and title in the border.
-- **Status bar**: mode badge (NORMAL, PASSTHROUGH, SCROLL, WORKSPACES, SETTINGS, PALETTE, HELP, or DIALOG for other overlays), `DND` and `N to approve` badges, cwd, profile (`shell → claude` for a detected agent), and fixed key hints (only passthrough mode changes them).
+- **Tab bar extras**: tabs with the same title get a muted suffix telling them apart (the last folder of their directory, or the git branch when that is the same too: `coder ·api`, `coder ·web`). Tabs shown in a split view (other than the active one) are underlined. The bar's geometry is computed once (`tabbar::hits`) for both drawing and mouse clicks.
+- **Terminal frame**: the active tab's icon and title in the border. It flashes in the warning colour for about a second when a tab you aren't looking at starts needing input (Settings → Appearance, off during DND). While scrolled back, the border says when new output arrived below.
+- **Split view** (Alt+V): 2–4 tabs side by side (`Workspace::panes`, by tab id): two in columns, three as a large pane plus two stacked, four in a grid; stacked on narrow screens. The active tab is always shown; switching to a tab that isn't puts it in the focused pane. Each terminal is resized to its pane. Zoom (Alt+Z) shows the focused pane alone. Saved with the session.
+- **Start screen**: a workspace without tabs (and aiparty's first run, when no config.toml existed) lists the profiles with numbers (1–9 start one in the workspace folder, Enter the first agent found on `PATH`) and five key shortcuts.
+- **Status bar**: mode badge (NORMAL, PASSTHROUGH, SCROLL, COPY, SEARCH, or the open overlay: WORKSPACES, SETTINGS, OVERVIEW, MESSAGES, NEW TAB, CONFIRM…), `DND`, unread-notifications and `N to approve` badges, cwd, git branch and changed files (read by a background `git status` every 5 s, `git.rs`), profile (`shell → claude` for a detected agent), what the tab is doing and for how long, and key hints for the situation (split view, scrollback, exited tab, copy mode with or without a selection, search, the start screen, messages to approve, another tab needing you). In an overlay the hints are the overlay's own: each overlay has one `hints()` function (dispatched by `ui::mode_hints`) that feeds both its footer and the status bar, and that follows its state (focused field, selected row, filter, marks). Overlays are laid out above the status bar (`ui::overlay_screen`) and the bar is drawn last, so it is never dimmed or covered. Hints that don't fit are dropped, least important first, with "…"; on a narrow screen the tab details (profile, then git, then folder) give way so the first two hints always show.
+- **Terminal title**: `aiparty · <workspace>`, prefixed with `(N!)` when tabs wait for input; the terminal's own title is saved on start and restored on quit (XTWINOPS 22/23).
+- **Dialogs** share their helpers (`ui/mod.rs`): one list highlight, one fuzzy-match highlight (`fuzzy_spans`), one button style, and footers that drop the hints that don't fit (`footer`).
 - **Workspace Manager** (Alt+M, full-screen overlay):
   ```
   ╭─ Workspaces ───────────────╮╭─ Preview ───────────────────────╮
@@ -182,6 +187,10 @@ Rename, Confirm, ProfileEditor, Compose, ChangeAgent); the last one receives inp
 | Alt+N | Jump to the next tab that needs input |
 | Alt+Esc (or Alt+I) | Toggle passthrough mode |
 | Alt+PgUp / PgDn | Scroll back / forward (scrollback mode) |
+| Alt+C | Copy mode (keyboard selection; `/` `?` search, `n` / `N`) |
+| Alt+F | Search the screen and scrollback (upward: newest match first) |
+| Alt+V / Alt+Shift+V | Split view: add a tab beside this one / take the focused one out |
+| Alt+J / Alt+Z | Split view: focus the next pane / zoom the focused pane |
 | Alt+S (or Alt+,) | Settings |
 | Alt+D | Toggle Do-Not-Disturb |
 | Alt+? (or Alt+/) | Help |
@@ -189,7 +198,9 @@ Rename, Confirm, ProfileEditor, Compose, ChangeAgent); the last one receives inp
 
 Defaults live in `Action::default_keys` (`src/action.rs`). Restart tab, New/Edit workspace, Brief agent and Send test notification have no default chord and are reached through the palette.
 
-Inside overlays: arrows or `hjkl`, Enter, Esc, Tab/Shift+Tab between fields. No action requires a mouse.
+Inside overlays: arrows or `hjkl`, Enter, Esc, Tab/Shift+Tab between fields. No action requires a mouse, but the mouse works where it is natural: the tab bar (click, drag to reorder, middle-click to close, wheel), panes (select, wheel, click to focus a split pane), toasts (click opens their tab) and the overview (hover, click, wheel).
+
+A key the user binds wins over a default that uses the same chord (defaults are applied first), so a new default never takes a key away.
 
 Terminal caveat: the app turns on the kitty keyboard protocol (`PushKeyboardEnhancementFlags`) when the terminal supports it, so Alt combos are reliable. It also documents that macOS Terminal/iTerm must be set to "Option sends Esc+".
 
@@ -298,8 +309,8 @@ Every input path goes through `Action`, so keymaps, the palette and the help scr
 7. ✅ **Status & notifications**: status detection with spinners, the `Notifier` (desktop, bell/OSC, toasts), badges, cooldown and DND, the Alt+N jump.
 8. ✅ **Settings screen**: sidebar and categories, the toggle/stepper/input widgets, live apply and save to config, theme preview, keybinding rebinding, the profile editor.
 9. ✅ **Polish**: the command palette, the help overlay, scrollback mode, status bar hints, passthrough mode.
-10. ◐ **Quality**: unit tests (keymap parsing, `key_to_bytes`, model operations, persistence round-trip, notifier rules such as cooldown, DND and the visible-tab rule, theme parsing); ratatui `TestBackend` snapshot tests with `insta` for the tab bar, manager, settings and dialogs; CI (fmt, clippy, test).
-    *Status:* unit tests across most modules, `tests/e2e.rs`, and CI (fmt, clippy, test, release build) are done. **Remaining:** the `insta`/`TestBackend` snapshot tests for the UI.
+10. ✅ **Quality**: unit tests (keymap parsing, `key_to_bytes`, model operations, persistence round-trip, notifier rules such as cooldown, DND and the visible-tab rule, theme parsing); ratatui `TestBackend` snapshot tests with `insta` for the tab bar, manager, settings and dialogs; CI (fmt, clippy, test).
+    *Status:* done. Unit tests across most modules, `tests/e2e.rs`, CI (fmt, clippy, test, release build), and `insta` snapshot tests of whole screens rendered with `TestBackend` (`src/ui/snapshot_tests.rs`, using `App::for_test`, which starts no processes).
 
 ## 8b. ✅ Cross-tab communication
 
@@ -318,16 +329,16 @@ Notifications, themes and the Settings screen are now part of v1 (above). These 
 
 1. **Git worktree per tab**: "New isolated agent" creates `git worktree add` on a new branch so parallel agents don't overwrite each other. The tab shows the branch name, and closing the tab offers merge, keep or delete.
 2. **Daemon / detach mode**: a client-server split (a Unix socket, like tmux), so agents survive closing the TUI or an SSH drop. `aiparty attach`.
-3. **Split panes**: view 2–4 tabs side by side in a grid ("dashboard" mode) (split key still to be chosen).
+3. ✅ **Split panes**: 2–4 tabs side by side (Alt+V, Alt+J, Alt+Z, Alt+Shift+V); overview marks (Space) open as a split. See §4.
 4. **Prompt snippets / templates**: a palette of saved prompts with variables (`{{file}}`), inserted into the active agent.
 5. **Workspace templates**: "Full-stack": claude in `./api`, codex in `./web`, a shell running `npm run dev`. One key spins the whole set up.
-6. ✅ **Overview mode** (Alt+O): a grid of live thumbnails of every tab across workspaces, showing status at a glance. Cards show the bottom of each screen; grouped by workspace or sorted by urgency (`s`), all workspaces or the current one (`w`); Tab / Shift+Tab jump between cards that need you; filter, zoom, message, restart or close from the grid. Follow-ups: promoting marked cards to split panes (item 3), typing into a zoomed card.
-7. **Scrollback search & copy mode**: `/` search in the buffer, vim-style selection, copy via OSC 52.
+6. ✅ **Overview mode** (Alt+O): a grid of live thumbnails of every tab across workspaces, showing status at a glance. Cards show the bottom of each screen; grouped by workspace or sorted by urgency (`s`), all workspaces or the current one (`w`); Tab / Shift+Tab jump between cards that need you; filter, zoom, message, restart or close from the grid. Cards grow to fill the screen when there are few tabs, show how long ago a quiet tab last printed something, and work with the mouse; Space marks cards and Enter opens them as a split view. Follow-up: typing into a zoomed card.
+7. ✅ **Scrollback search & copy mode**: copy mode (Alt+C) with vim-style motions and selection, copy via OSC 52 or a clipboard tool; incremental search (Alt+F, `/`, `?`, `n`, `N`, smart case) with every match highlighted.
 8. **Session transcripts**: optionally log each tab's output to a file, searchable later.
-9. **Git status in the tab bar**: changed-file count and branch per tab cwd.
+9. ✅ **Git status**: branch, changed files and ahead/behind of the current tab's folder in the status bar; the branch also tells same-named tabs apart in the tab bar.
 10. **Cost/usage panel**: read token or cost data where agents expose it (for example the Claude Code status line or its JSON output).
 11. **Hooks**: run a script when an agent goes idle, exits or needs input (Slack ping, sound).
-12. **Mouse support**: click tabs, scroll the wheel, drag to reorder.
+12. ✅ **Mouse support**: click / drag / middle-click tabs, wheel, select text, focus split panes, click toasts, overview hover and click.
 13. **Theme gallery / import**: import themes from popular terminal theme formats (base16, iTerm2 `.itermcolors`).
 
 ## 10. Risks

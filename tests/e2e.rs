@@ -40,6 +40,12 @@ impl Harness {
 
     /// Like `start_in`, with extra environment variables.
     fn start_with(dir: &std::path::Path, cwd: &std::path::Path, args: &[&str], env: &[(&str, &str)]) -> Harness {
+        // A config file: not a first run (that opens on the welcome screen).
+        let cfg = dir.join("cfg/aiparty/config.toml");
+        if !cfg.exists() && !env.iter().any(|(k, _)| *k == "AIPARTY_E2E_FIRST_RUN") {
+            std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+            std::fs::write(&cfg, "").unwrap();
+        }
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: ROWS,
@@ -1629,6 +1635,22 @@ fn screenshots() {
     std::thread::sleep(Duration::from_millis(300));
     h.dump_cells(&out.join("overview.json"));
     h.send(ESC);
+
+    // Split view: planner, coder and reviewer side by side.
+    h.send(b"\x1b1");
+    h.send(b"\x1bv");
+    h.send(b"\x1bv");
+    h.wait_for(" 3 ", 3);
+    settle();
+    h.dump_cells(&out.join("split.json"));
+
+    // Search the planner's screen for the message it got.
+    h.send(b"\x1bf");
+    h.text("uuid");
+    std::thread::sleep(Duration::from_millis(500));
+    h.dump_cells(&out.join("search.json"));
+    h.send(ESC);
+    h.send(ESC);
     h.quit();
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -1785,6 +1807,180 @@ fn copy_mode_and_mouse_copy_only_the_text() {
         "\x1b[<0;2;{a}M\x1b[<32;60;{b}M\x1b[<32;{COLS};{b}M\x1b[<0;{COLS};{b}m"
     ));
     clipboard("alpha one\nbeta two");
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A state.json with one workspace "w" of shell tabs with these titles.
+fn shell_tabs(dir: &std::path::Path, titles: &[&str]) {
+    std::fs::create_dir_all(dir.join("data/aiparty")).unwrap();
+    let d = dir.display();
+    let tabs: Vec<String> = titles
+        .iter()
+        .map(|t| format!(r#"{{"title":"{t}","custom_title":true,"profile":"shell","cwd":"{d}"}}"#))
+        .collect();
+    std::fs::write(
+        dir.join("data/aiparty/state.json"),
+        format!(
+            r#"{{"active_workspace":0,"workspaces":[{{"name":"w","root_dir":"{d}","active_tab":0,"tabs":[{}]}}]}}"#,
+            tabs.join(",")
+        ),
+    )
+    .unwrap();
+}
+
+/// SGR mouse report: button `b` pressed (`M`) or released (`m`) at the
+/// 0-based cell (x, y).
+fn mouse(b: u8, x: u16, y: u16, press: bool) -> Vec<u8> {
+    format!("\x1b[<{b};{};{}{}", x + 1, y + 1, if press { 'M' } else { 'm' }).into_bytes()
+}
+
+#[test]
+fn split_view_shows_tabs_side_by_side() {
+    let dir = temp_dir("split");
+    shell_tabs(&dir, &["left-tab", "right-tab", "third-tab"]);
+    let h = Harness::start(&dir, &[]);
+    h.wait_for("left-tab", 5);
+    h.send(b"\x1bv"); // Alt+V
+    h.wait_for(" 2 ❯ right-tab", 3);
+    assert!(h.screen().contains(" 1 ❯ left-tab"), "{}", h.screen());
+    // Each pane's terminal is half as wide.
+    h.text("stty size\r");
+    h.wait_for("28 58", 5);
+
+    // Alt+J: the other pane gets the keys.
+    h.send(b"\x1bj");
+    h.text("echo right-$((20+1))\r");
+    h.wait_for("right-21", 3);
+    // A click in the left pane focuses it again.
+    h.send(&mouse(0, 10, 10, true));
+    h.send(&mouse(0, 10, 10, false));
+    h.text("echo left-$((30+3))\r");
+    h.wait_for("left-33", 3);
+    let row = h
+        .screen()
+        .lines()
+        .find(|l| l.contains("left-33"))
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        row.find("left-33").unwrap() < 58,
+        "typed into the left pane:\n{}",
+        h.screen()
+    );
+
+    // Zoom shows only the focused pane, full width.
+    h.send(b"\x1bz");
+    h.wait_for("zoomed: 1 of 2 panes", 3);
+    assert!(!h.screen().contains("right-tab ─"), "{}", h.screen());
+    h.send(b"\x1bz");
+    h.wait_gone("zoomed", 3);
+
+    // The split view is saved with the session.
+    h.quit();
+    let h = Harness::start(&dir, &[]);
+    h.wait_for(" 2 ❯ right-tab", 5);
+    // Alt+Shift+V takes the focused tab out; one left ends the split.
+    h.send(b"\x1bV");
+    h.wait_gone(" 2 ❯ right-tab", 3);
+    h.send(b"\x1bj");
+    h.wait_for("No split view", 3);
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn search_finds_text_in_scrollback() {
+    let dir = temp_dir("search");
+    let h = Harness::start(&dir, &[]);
+    // (`clear` also clears the scrollback: only the output is searched.)
+    h.text("clear; for i in $(seq 1 60); do echo line-$i; done; echo needle-one; seq 1 60; echo needle-two\r");
+    h.wait_for("needle-two", 5);
+    h.send(b"\x1bf"); // Alt+F
+    h.wait_for("SEARCH", 3);
+    h.text("needle-");
+    // Alt+F searches upward: the newest match first.
+    h.wait_for("2/2", 3);
+    h.send(ENTER);
+    h.text("n");
+    h.wait_for("1/2", 3);
+    // The older match scrolled into view, the newer one out of it.
+    assert!(h.screen().contains("needle-one"), "{}", h.screen());
+    assert!(!h.screen().contains("needle-two"), "{}", h.screen());
+    h.text("N");
+    h.wait_for("2/2", 3);
+    h.text("/");
+    h.text("nothing-like-this");
+    h.wait_for("no matches", 3);
+    h.send(ESC);
+    h.send(ESC);
+    h.send(ESC);
+    h.wait_for("NORMAL", 3);
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn first_run_shows_welcome_and_starts_an_agent() {
+    let dir = temp_dir("welcome");
+    let h = Harness::start_with(&dir, &dir, &[], &[("AIPARTY_E2E_FIRST_RUN", "1")]);
+    h.wait_for("Welcome to aiparty", 5);
+    assert!(h.screen().contains("1  ❯ shell"), "{}", h.screen());
+    h.text("1");
+    h.wait_gone("Welcome to aiparty", 3);
+    h.text("echo started-$((40+2))\r");
+    h.wait_for("started-42", 3);
+    // Closing the last tab shows the start screen again, without the welcome.
+    h.send(b"\x1bw");
+    h.text("y");
+    h.wait_for("No tabs in default", 3);
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tab_bar_mouse_and_toast_counts() {
+    let dir = temp_dir("tabmouse");
+    shell_tabs(&dir, &["alpha", "bravo", "charlie"]);
+    let h = Harness::start(&dir, &[]);
+    h.wait_for("charlie", 5);
+    let x_of = |h: &Harness, name: &str| {
+        let bar = h.screen().lines().next().unwrap_or_default().to_string();
+        bar.chars()
+            .collect::<String>()
+            .find(name)
+            .map(|b| bar[..b].chars().count() as u16)
+            .unwrap()
+    };
+    // Click a tab: it becomes the active one.
+    let x = x_of(&h, "charlie");
+    h.send(&mouse(0, x, 0, true));
+    h.send(&mouse(0, x, 0, false));
+    h.wait_for("╭ ❯ charlie", 3);
+    // Drag it to the front.
+    let to = x_of(&h, "alpha");
+    h.send(&mouse(0, x, 0, true));
+    h.send(&mouse(32, to, 0, true));
+    h.send(&mouse(0, to, 0, false));
+    std::thread::sleep(Duration::from_millis(200));
+    let bar = h.screen().lines().next().unwrap_or_default().to_string();
+    let (c, a) = (bar.find("charlie").unwrap(), bar.find("alpha").unwrap());
+    assert!(c < a, "charlie moved first: {bar}");
+    // Keyboard reordering still works: Alt+Shift+→ moves it back.
+    h.send(b"\x1b[1;4C");
+    let bar = h.screen().lines().next().unwrap_or_default().to_string();
+    assert!(bar.find("alpha").unwrap() < bar.find("charlie").unwrap(), "{bar}");
+    // Middle-click closes (after confirming: the shell runs).
+    let x = x_of(&h, "bravo");
+    h.send(&mouse(1, x, 0, true));
+    h.wait_for("Close 'bravo'?", 3);
+    h.text("y");
+    h.wait_gone("bravo", 3);
+
+    // The same toast twice is counted, not shown twice.
+    h.send(b"\x1bj");
+    h.send(b"\x1bj");
+    h.wait_for("No split view  ×2", 3);
     h.quit();
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -30,6 +30,17 @@ its status and how long it has been working. Tab jumps to the next agent that ne
 
 ![Overview](docs/screenshots/overview.png)
 
+**Split view** (Alt+V): two to four tabs side by side, each terminal sized to its pane. Alt+J moves between panes
+(or click one), Alt+Z zooms the focused pane, Alt+Shift+V takes a tab out of the view. In the overview, Space marks
+cards and Enter opens the marked ones side by side.
+
+![Split view](docs/screenshots/split.png)
+
+**Search** (Alt+F, or `/` and `?` in copy mode): search the screen and scrollback as you type, `n` / `N` for the
+next / previous match. Lowercase searches ignore case.
+
+![Search in the scrollback](docs/screenshots/search.png)
+
 **Workspaces** (Alt+M): every project gets its own set of tabs, with a live preview. A restored workspace starts its
 agents the first time you open it, and launching aiparty in a folder where one of your tabs works opens that tab's
 workspace.
@@ -68,7 +79,9 @@ The screenshots come from a scripted session of the real binary (`make screensho
 | Alt+T / Alt+W / Alt+R | new / close / rename tab |
 | Alt+K | stop this tab's process (the tab stays; Enter starts it again) |
 | Alt+M | workspace manager (`n` new, `e` edit name + root folder, `d` delete, `s` stop/start its processes, `/` filter) |
-| Alt+O | overview: live thumbnails of every tab (Enter opens, Tab / Shift+Tab jump to the next / previous tab needing you, `z` zoom, `x` message, `r` restart, `d` close, `w` this workspace / all, `s` sort by urgency, `/` filter) |
+| Alt+O | overview: live thumbnails of every tab (Enter opens, Tab / Shift+Tab jump to the next / previous tab needing you, Space marks tabs to open side by side, `z` zoom, `x` message, `r` restart, `d` close, `w` this workspace / all, `s` sort by urgency, `/` filter) |
+| Alt+V / Alt+Shift+V | split view: show another tab beside this one / take this one out |
+| Alt+J / Alt+Z | split view: focus the next pane / zoom the focused one |
 | Alt+P | command palette (actions, workspaces, tabs, themes) |
 | Alt+N | jump to the next tab that needs input |
 | Alt+B | message board (messages between tabs, approvals, shared notes; PgUp / PgDn or Shift+↑ / ↓ scroll a long message) |
@@ -78,9 +91,25 @@ The screenshots come from a scripted session of the real binary (`make screensho
 | Alt+S | settings (Alt+, also works if your terminal passes it through) |
 | Alt+D | do-not-disturb |
 | Alt+PgUp / PgDn | scrollback (Esc to leave) |
+| Alt+C | copy mode: select text with the keyboard (`/` `?` search, `n` / `N` next / previous match) |
+| Alt+F | search the screen and scrollback (upward, newest match first) |
 | Alt+Esc or Alt+I | passthrough mode (every key goes to the agent) |
 | Alt+? (or Alt+/) | help |
 | Alt+Q | quit (session is saved) |
+
+**Mouse:** click a tab to open it, drag it to move it (Alt+Shift+← / → do the same from the keyboard), middle-click
+to close it, scroll the wheel over the tab bar to switch tabs. Click the workspace name for the workspace manager. In
+a pane, drag to select and copy, and scroll back with the wheel (over any pane of a split view). A click on a toast
+opens the tab it is about (Alt+N does too). Shift + drag uses your terminal's own selection.
+
+The first time aiparty runs, and in any workspace without tabs, a start screen lists the agent profiles: press 1–9
+to start one in the workspace folder, or Enter for the first agent installed (programs not found on `PATH` are
+marked).
+
+The status bar shows the current tab's folder, its git branch and changed files (`⎇ main ±3 ↑1`), what the tab is
+doing and for how long, and the keys that work right now: in a split view, in scrollback, in copy mode and search, on
+the start screen, and in every dialog (the same keys as the dialog's own footer). Dialogs never cover it, and on a
+narrow screen the tab details give way before the two most important keys do.
 
 An exited or stopped tab restarts when you press Enter in it. *Restart tab*, *New workspace*, *Edit workspace* and *Brief this
 agent* have no default key; run them from the palette or bind them in Settings → Keybindings.
@@ -182,7 +211,10 @@ build a static one with `--target x86_64-unknown-linux-musl`.
 
 aiparty watches every tab and notifies you when an agent **needs input** (an approval prompt matching the profile's
 regex, or the agent rings the bell), **finishes** a long run, or **crashes**. Channels: desktop notification, terminal
-bell + OSC 9/777, in-app toast, plus a badge on the tab and the workspace. There's a cooldown per tab, and DND
+bell + OSC 9/777, in-app toast, plus a badge on the tab and the workspace. When a tab you aren't looking at starts
+needing you, the terminal frame flashes, and the terminal's title says how many tabs wait (`(2!) aiparty · api`); both
+can be turned off in Settings → Appearance. The same toast raised again is counted (`×3`) instead of repeated, and
+toasts that don't fit are summed up as "+N more". There's a cooldown per tab, and DND
 (Alt+D) silences everything except badges. By default the tab you are looking at doesn't notify, and "finished" means
 it worked for at least 30 s. All of this can be toggled in **Settings → Notifications**, and each agent profile can
 opt out with `notify = false`.
@@ -211,7 +243,7 @@ notify = true
 ```
 
 Other tables are `[general]` (default shell and folder, session restore, scrollback), `[appearance]` (border style,
-ASCII icons, status bar) and `[messaging]`; profiles also take `args`, `env`, `briefing`, `briefing_args`,
+ASCII icons, status bar, popup dimming, `flash_attention`, `terminal_title`) and `[messaging]`; profiles also take `args`, `env`, `briefing`, `briefing_args`,
 `message_header` and `sandboxed`. Everything is editable in the Settings screen (Alt+S), which is the easiest way to
 discover the options.
 
@@ -239,13 +271,16 @@ Session state lives in `~/.local/share/aiparty/state.json` and logs in `~/.local
 
 ```sh
 cargo run --release -- -w api                # run from source
-cargo test                                   # unit tests + end-to-end tests (real binary in a PTY)
+cargo test                                   # unit + snapshot tests, end-to-end tests (real binary in a PTY)
+cargo insta review                           # after a deliberate UI change: accept the new screen snapshots
 cargo test --test e2e dump_screens -- --ignored --nocapture   # print every screen for a visual check
 cargo clippy --all-targets -- -D warnings
 ```
 
-Code layout: `app/` (state + event loop; `delivery.rs` and `cli_requests.rs` hold messaging), `action.rs` / `keymap.rs` (all input goes through `Action`), `model.rs`
+Code layout: `app/` (state + event loop; `delivery.rs` and `cli_requests.rs` hold messaging, `mouse.rs`,
+`copy_mode.rs` and `search.rs` the pane interactions), `git.rs` (branch and changes, read in the background), `action.rs` / `keymap.rs` (all input goes through `Action`), `model.rs`
 (workspaces, tabs), `pty/` (PTY sessions, status heuristics), `cli.rs` / `ipc.rs` / `messaging.rs` (the `aiparty`
 CLI, its socket server, the message queue and notes), `notify.rs`, `theme.rs`, `config.rs`, `persistence.rs`, `ui/`
-(one file per view, including `overview.rs`; `dialogs/` holds the dialogs, one per file). See [PLAN.md](PLAN.md) for the design
+(one file per view, including `overview.rs`; `dialogs/` holds the dialogs, one per file; `snapshot_tests.rs` renders
+whole screens with `TestBackend` and compares them with `ui/snapshots/`). See [PLAN.md](PLAN.md) for the design
 and the roadmap.

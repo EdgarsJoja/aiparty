@@ -29,6 +29,10 @@ pub struct OverviewState {
     pub filtering: bool,
     /// Show the selected tab large.
     pub zoom: bool,
+    /// The card under the mouse pointer.
+    pub hover: Option<TabId>,
+    /// Cards marked with Space, to open side by side (split view).
+    pub marked: Vec<TabId>,
 }
 
 impl OverviewState {
@@ -40,6 +44,8 @@ impl OverviewState {
             filter: TextInput::default(),
             filtering: false,
             zoom: false,
+            hover: None,
+            marked: vec![],
         };
         let list = items(app, &s);
         let first_urgent = list.iter().find(|it| urgency(app, **it) == 0);
@@ -124,11 +130,10 @@ pub struct Grid {
 }
 
 const MIN_CARD_H: u16 = 6;
-const MAX_CARD_H: u16 = 14;
 
 /// Lay out groups of `counts` cards (with a header line above each group when
-/// `headers`) in `width` columns of screen, choosing a card height that fits
-/// `view_h` if possible.
+/// `headers`) in `width` columns of screen, choosing the tallest card height
+/// that fits `view_h` (so few tabs get big cards showing more of their screen).
 pub fn grid(counts: &[usize], headers: bool, width: u16, view_h: u16) -> Grid {
     let biggest = counts.iter().copied().max().unwrap_or(0).max(1) as u16;
     let cols = match width {
@@ -141,7 +146,7 @@ pub fn grid(counts: &[usize], headers: bool, width: u16, view_h: u16) -> Grid {
     let card_w = width / cols;
     let card_rows: u16 = counts.iter().map(|&n| (n as u16).div_ceil(cols)).sum();
     let header_rows = if headers { counts.len() as u16 } else { 0 };
-    let card_h = (MIN_CARD_H..=MAX_CARD_H)
+    let card_h = (MIN_CARD_H..=view_h.max(MIN_CARD_H))
         .rev()
         .find(|h| header_rows + card_rows * h <= view_h)
         .unwrap_or(MIN_CARD_H);
@@ -239,6 +244,87 @@ fn layout(s: &OverviewState, list: &[Item], view: Rect) -> Grid {
     grid(&groups(list, !s.triage), !s.triage, view.width, view.height)
 }
 
+/// The grid scrolled to show the selected card: its rows (relative to the
+/// grid) and how far it is scrolled.
+fn scrolled(g: &Grid, idx: usize, view: Rect) -> u16 {
+    let sel_y = g.cards.get(idx).map(|c| c.1).unwrap_or(0);
+    // Scroll just enough to show the selected card (and its group header).
+    let mut scroll = (sel_y + g.card_h).saturating_sub(view.height);
+    if let Some(&(_, hy)) = g.headers.iter().rev().find(|(first, _)| *first <= idx) {
+        if sel_y == hy + 1 {
+            scroll = scroll.min(hy);
+        }
+    }
+    scroll
+}
+
+/// The cards on screen: (index in the list, rect).
+fn card_rects(app: &App, s: &OverviewState, list: &[Item], screen: Rect) -> Vec<(usize, Rect)> {
+    let view = viewport(inner_of(screen));
+    if s.zoom {
+        let idx = selected_index(app, s, list);
+        return if list.is_empty() { vec![] } else { vec![(idx, view)] };
+    }
+    let g = layout(s, list, view);
+    let scroll = scrolled(&g, selected_index(app, s, list), view);
+    g.cards
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, y))| *y >= scroll && *y + g.card_h <= scroll + view.height)
+        .map(|(i, &(x, y))| (i, Rect::new(view.x + x, view.y + y - scroll, g.card_w, g.card_h)))
+        .collect()
+}
+
+/// The tab whose card is at a screen position.
+pub fn card_at(app: &App, s: &OverviewState, x: u16, y: u16) -> Option<TabId> {
+    let list = items(app, s);
+    card_rects(app, s, &list, crate::ui::overlay_screen(app, app.screen))
+        .into_iter()
+        .find(|(_, r)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom())
+        .map(|(i, _)| list[i].id(app))
+}
+
+/// Open a tab from the overview (closing it).
+pub fn open_tab(app: &mut App, id: TabId) {
+    if let Some((wi, ti)) = app.locate(id) {
+        app.goto_tab(wi, ti);
+    }
+}
+
+/// Move the selection by `delta` cards (mouse wheel).
+pub fn scroll_selection(app: &App, s: &mut OverviewState, delta: isize) {
+    let list = items(app, s);
+    if list.is_empty() {
+        return;
+    }
+    let idx = selected_index(app, s, &list) as isize;
+    let next = (idx + delta).clamp(0, list.len() as isize - 1) as usize;
+    s.selected = Some(list[next].id(app));
+}
+
+/// Open the marked tabs side by side. They must be in one workspace.
+fn open_marked(app: &mut App, s: &mut OverviewState) -> ModeResult {
+    let places: Vec<(usize, usize)> = s.marked.iter().filter_map(|id| app.locate(*id)).collect();
+    let Some(&(wi, _)) = places.first() else {
+        return ModeResult::Keep;
+    };
+    if places.iter().any(|&(w, _)| w != wi) {
+        app.notifier.toast(
+            "Pick tabs of one workspace",
+            "a split view shows tabs of the same workspace",
+            crate::notify::Level::Warning,
+        );
+        return ModeResult::Keep;
+    }
+    let ids: Vec<TabId> = s.marked.clone();
+    let ws = &mut app.workspaces[wi];
+    ws.panes = ids;
+    ws.zoomed = false;
+    ws.focus_pane = 0;
+    app.goto_tab(wi, places[0].1);
+    ModeResult::Close
+}
+
 fn selected_index(app: &App, s: &OverviewState, list: &[Item]) -> usize {
     s.selected
         .and_then(|id| list.iter().position(|it| it.id(app) == id))
@@ -281,11 +367,14 @@ pub fn handle_key(app: &mut App, s: &mut OverviewState, key: KeyEvent) -> ModeRe
         _ => None,
     };
     if let Some(dir) = dir {
-        let g = layout(s, &list, viewport(inner_of(app.screen)));
+        let g = layout(s, &list, viewport(inner_of(crate::ui::overlay_screen(app, app.screen))));
         s.selected = list.get(step(&g, idx, dir)).map(|it| it.id(app));
         return ModeResult::Keep;
     }
     if key.code == KeyCode::Enter {
+        if s.marked.len() >= 2 {
+            return open_marked(app, s);
+        }
         return open(app, current);
     }
     if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) && !list.is_empty() {
@@ -316,7 +405,24 @@ pub fn handle_key(app: &mut App, s: &mut OverviewState, key: KeyEvent) -> ModeRe
     }
 
     match key.code {
+        KeyCode::Esc if !s.marked.is_empty() => s.marked.clear(),
         KeyCode::Esc | KeyCode::Char('q') => return ModeResult::Close,
+        KeyCode::Char(' ') => {
+            if let Some(it) = current {
+                let id = it.id(app);
+                if let Some(i) = s.marked.iter().position(|m| *m == id) {
+                    s.marked.remove(i);
+                } else if s.marked.len() < crate::model::MAX_PANES {
+                    s.marked.push(id);
+                } else {
+                    app.notifier.toast(
+                        "That's the most",
+                        &format!("a split view shows up to {} tabs", crate::model::MAX_PANES),
+                        crate::notify::Level::Info,
+                    );
+                }
+            }
+        }
         KeyCode::Char('/') => s.filtering = true,
         KeyCode::Char('w') => s.all = !s.all,
         KeyCode::Char('s') => s.triage = !s.triage,
@@ -376,6 +482,15 @@ fn detail(app: &App, it: Item, now: Instant) -> (String, Color) {
     if !w.started {
         return ("not started".into(), t.muted);
     }
+    // How long ago it last printed something.
+    let quiet = tab
+        .session
+        .as_ref()
+        .and_then(|s| s.last_output())
+        .map(|t| now.saturating_duration_since(t))
+        .filter(|d| d.as_secs() >= 60)
+        .map(|d| format!(" · {} ago", short_age(d)))
+        .unwrap_or_default();
     match tab.status {
         AgentStatus::Working => (
             match tab.working_since {
@@ -384,13 +499,24 @@ fn detail(app: &App, it: Item, now: Instant) -> (String, Color) {
             },
             t.info,
         ),
-        AgentStatus::NeedsInput => ("needs input".into(), t.warning),
-        AgentStatus::Idle if tab.attention => ("idle · new output".into(), t.success),
-        AgentStatus::Idle => ("idle".into(), t.muted),
+        AgentStatus::NeedsInput => (format!("needs input{quiet}"), t.warning),
+        AgentStatus::Idle if tab.attention => (format!("idle · new output{quiet}"), t.success),
+        AgentStatus::Idle => (format!("idle{quiet}"), t.muted),
         AgentStatus::Starting => ("starting".into(), t.muted),
         AgentStatus::Exited(0) => ("exited".into(), t.muted),
         AgentStatus::Exited(c) => (format!("exited ({c})"), t.error),
         AgentStatus::Stopped => ("stopped".into(), t.muted),
+    }
+}
+
+/// "5m", "2h", "3d": how long ago, kept short.
+fn short_age(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m", s / 60),
+        3600..86400 => format!("{}h", s / 3600),
+        _ => format!("{}d", s / 86400),
     }
 }
 
@@ -403,13 +529,23 @@ fn truncate(s: &str, max: usize) -> String {
     out
 }
 
-fn render_card(f: &mut Frame, app: &App, it: Item, area: Rect, selected: bool, show_ws: bool, now: Instant) {
+struct CardOpts {
+    selected: bool,
+    show_ws: bool,
+    hover: bool,
+    marked: bool,
+}
+
+fn render_card(f: &mut Frame, app: &App, s: &OverviewState, it: Item, area: Rect, o: CardOpts, now: Instant) {
+    let (selected, show_ws) = (o.selected, o.show_ws);
     let t = &app.theme;
     let w = &app.workspaces[it.wi];
     let tab = &w.tabs[it.ti];
     let urgent = urgency(app, it) == 0;
     let border = if selected {
         t.border_focused
+    } else if o.hover {
+        t.accent
     } else if urgent {
         t.warning
     } else {
@@ -430,14 +566,24 @@ fn render_card(f: &mut Frame, app: &App, it: Item, area: Rect, selected: bool, s
     } else {
         Style::new().fg(t.fg).bold()
     };
-    let left = Line::from(vec![
-        Span::raw(" "),
+    let mut left = vec![Span::raw(" ")];
+    if o.marked {
+        let mark = if app.cfg.appearance.ascii_icons { "[x] " } else { "▣ " };
+        left.push(Span::styled(mark, Style::new().fg(t.accent).bold()));
+    }
+    left.extend([
         Span::styled(format!("{} ", it.ti + 1), Style::new().fg(t.muted)),
         Span::styled(icon, icon_style),
         Span::raw(" "),
-        Span::styled(truncate(&tab.title, width / 2), name_style),
-        Span::raw(" "),
     ]);
+    // The filter's matches in the title.
+    let title = truncate(&tab.title, width / 2);
+    let matched = crate::fuzzy::fuzzy_match(&s.filter.value, &title)
+        .map(|(_, m)| m)
+        .unwrap_or_default();
+    left.extend(super::fuzzy_spans(&title, &matched, name_style, t));
+    left.push(Span::raw(" "));
+    let left = Line::from(left);
     let mut right = vec![Span::styled(format!(" {status}"), Style::new().fg(status_color))];
     if pending > 0 {
         right.push(Span::styled(format!(" {mail}{pending}"), Style::new().fg(t.info)));
@@ -479,10 +625,76 @@ fn render_card(f: &mut Frame, app: &App, it: Item, area: Rect, selected: bool, s
     }
 }
 
+pub fn hints(app: &App, s: &OverviewState) -> Vec<crate::ui::Hint> {
+    use crate::ui::hints as h;
+    if s.zoom {
+        return h(&[("Enter", "open"), ("z/Esc", "back")]);
+    }
+    let list = items(app, s);
+    let current = list.get(selected_index(app, s, &list)).copied();
+    let enter = if s.marked.len() >= 2 {
+        "open side by side"
+    } else {
+        "open"
+    };
+    let needs_you = list.iter().any(|&it| urgency(app, it) == 0);
+    if s.filtering {
+        let mut v = h(&[("type", "to filter"), ("←↑↓→", "move"), ("Enter", enter)]);
+        if needs_you {
+            v.extend(h(&[("Tab", "needs you")]));
+        }
+        v.extend(h(&[("Esc", "clear filter")]));
+        return v;
+    }
+    if !s.marked.is_empty() {
+        let mut v = h(&[("Enter", enter), ("Space", "mark / unmark")]);
+        v.extend(h(&[(
+            "Esc",
+            if s.marked.len() == 1 {
+                "clear mark"
+            } else {
+                "clear marks"
+            },
+        )]));
+        v.extend(h(&[("←↑↓→", "move")]));
+        return v;
+    }
+    let mut v = vec![];
+    if current.is_some() {
+        v.extend(h(&[("←↑↓→", "move"), ("Enter", "open")]));
+    }
+    if needs_you {
+        v.extend(h(&[("Tab", "needs you")]));
+    }
+    if current.is_some() {
+        v.extend(h(&[("Space", "mark (split)"), ("z", "zoom"), ("x", "message")]));
+    }
+    v.extend(h(&[
+        ("/", "filter"),
+        ("w", if s.all { "this workspace" } else { "all workspaces" }),
+        (
+            "s",
+            if s.triage {
+                "sort by position"
+            } else {
+                "sort by urgency"
+            },
+        ),
+        ("Esc", "close"),
+    ]));
+    if let Some(it) = current {
+        if app.workspaces[it.wi].started {
+            v.extend(h(&[("r", "restart")]));
+        }
+        v.extend(h(&[("d", "close tab")]));
+    }
+    v
+}
+
 pub fn render(f: &mut Frame, app: &App, s: &OverviewState) {
     let t = &app.theme;
     let now = Instant::now();
-    let area = super::overlay_area(f.area());
+    let area = super::overlay_area(crate::ui::overlay_screen(app, f.area()));
     let inner = super::dialog_frame(f, app, area, "Overview", true);
     let list = items(app, s);
     let idx = selected_index(app, s, &list);
@@ -534,27 +746,8 @@ pub fn render(f: &mut Frame, app: &App, s: &OverviewState) {
         );
     }
 
-    let hints: &[(&str, &str)] = if s.zoom {
-        &[("Enter", "open"), ("z/Esc", "back")]
-    } else if s.filtering {
-        &[("arrows", "move"), ("Enter", "open"), ("Esc", "clear filter")]
-    } else {
-        &[
-            ("←↑↓→", "move"),
-            ("Enter", "open"),
-            ("Tab", "needs you"),
-            ("z", "zoom"),
-            ("x", "message"),
-            ("/", "filter"),
-            ("w", "scope"),
-            ("s", "sort"),
-            ("Esc", "close"),
-            ("r", "restart"),
-            ("d", "close tab"),
-        ]
-    };
     let footer = Rect::new(inner.x, inner.y + inner.height.saturating_sub(1), inner.width, 1);
-    f.render_widget(Paragraph::new(super::hints_line(t, hints)), footer);
+    crate::ui::footer(f, t, footer, &hints(app, s));
 
     let view = viewport(inner);
     if list.is_empty() {
@@ -570,20 +763,19 @@ pub fn render(f: &mut Frame, app: &App, s: &OverviewState) {
         return;
     }
 
+    let opts = |i: usize, it: Item| CardOpts {
+        selected: i == idx,
+        show_ws: s.triage || s.zoom,
+        hover: s.hover == Some(it.id(app)),
+        marked: s.marked.contains(&it.id(app)),
+    };
     if s.zoom {
-        render_card(f, app, list[idx], view, true, true, now);
+        render_card(f, app, s, list[idx], view, opts(idx, list[idx]), now);
         return;
     }
 
     let g = layout(s, &list, view);
-    let sel_y = g.cards.get(idx).map(|c| c.1).unwrap_or(0);
-    // Scroll just enough to show the selected card (and its group header).
-    let mut scroll = (sel_y + g.card_h).saturating_sub(view.height);
-    if let Some(&(_, hy)) = g.headers.iter().rev().find(|(first, _)| *first <= idx) {
-        if sel_y == hy + 1 {
-            scroll = scroll.min(hy);
-        }
-    }
+    let scroll = scrolled(&g, idx, view);
     let visible = |y: u16, h: u16| y >= scroll && y + h <= scroll + view.height;
 
     for &(first, y) in &g.headers {
@@ -612,12 +804,8 @@ pub fn render(f: &mut Frame, app: &App, s: &OverviewState) {
             Rect::new(view.x, view.y + y - scroll, view.width, 1),
         );
     }
-    for (i, &(x, y)) in g.cards.iter().enumerate() {
-        if !visible(y, g.card_h) {
-            continue;
-        }
-        let rect = Rect::new(view.x + x, view.y + y - scroll, g.card_w, g.card_h);
-        render_card(f, app, list[i], rect, i == idx, s.triage, now);
+    for (i, rect) in card_rects(app, s, &list, crate::ui::overlay_screen(app, f.area())) {
+        render_card(f, app, s, list[i], rect, opts(i, list[i]), now);
     }
     let above = scroll > 0;
     let below = scroll + view.height < g.height;

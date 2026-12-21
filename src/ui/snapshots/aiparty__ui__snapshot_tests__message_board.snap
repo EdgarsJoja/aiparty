@@ -1,0 +1,24 @@
+---
+source: src/ui/snapshot_tests.rs
+expression: screen(&app)
+---
+ ◆ a╭ Message board · api ───────────────────────────────────────────────────────────────────────────────╮1/2 
+╭ ✻ │ ╭ Messages (1) · 1 to approve ───────────────────────╮╭ Message ─────────────────────────────────╮ │───╮
+│   │ │▌⚠ just now planner → coder  please review the schem││From  tab "planner" (claude, /srv/project)│ │   │
+│   │ │                                                    ││To    coder                               │ │   │
+│   │ │                                                    ││State waiting for the user's approval     │ │   │
+│   │ │                                                    ││                                          │ │   │
+│   │ │                                                    ││please review the schema change           │ │   │
+│   │ │                                                    ││                                          │ │   │
+│   │ │                                                    ││                                          │ │   │
+│   │ │                                                    │╰──────────────────────────────────────────╯ │   │
+│   │ │                                                    │╭ Notes (0) ───────────────────────────────╮ │   │
+│   │ │                                                    ││                                          │ │   │
+│   │ │                                                    ││  No notes yet.                           │ │   │
+│   │ │                                                    ││  aiparty note set <key> "<value>"        │ │   │
+│   │ │                                                    ││                                          │ │   │
+│   │ │                                                    ││                                          │ │   │
+│   │ ╰────────────────────────────────────────────────────╯╰──────────────────────────────────────────╯ │   │
+│   │ a approve  x reject  c compose  Tab notes  Esc close                                               │   │
+╰───╰────────────────────────────────────────────────────────────────────────────────────────────────────╯───╯
+ MESSAGES  1 to approve                                  a approve  x reject  c compose  Tab notes  Esc close

@@ -1,0 +1,34 @@
+---
+source: src/ui/snapshot_tests.rs
+expression: screen(&app)
+---
+ ◆ a╭ Overview ────────────────────────────────────────────────────────────────────────────────────────────────────╮1/2 
+╭ ✻ │ 2 tabs · 1 needs you · 1 working   all workspaces · by urgency   / cod                                       │───╮
+│   │                                                                                                              │   │
+│   │ ╭ 3 ! coder ──────────────────────────── needs input ╮╭ 2 ⠋ coder ──────────────────────────────── working ╮ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ │                                                    ││                                                    │ │   │
+│   │ ╰ api · /srv/project/web ────────────────────────────╯╰ api · /srv/project/api ────────────────────────────╯ │   │
+│   │ ←↑↓→ move  Enter open  Tab needs you  Space mark (split)  z zoom  x message  / filter  w this workspace …    │   │
+╰───╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────╯───╯
+ OVERVIEW     ←↑↓→ move  Enter open  Tab needs you  Space mark (split)  z zoom  x message  / filter  w this workspace …

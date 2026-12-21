@@ -180,7 +180,7 @@ pub fn render_profile_editor(f: &mut Frame, app: &App, s: &ProfileEditorState) {
     } else {
         "New profile"
     };
-    let area = crate::ui::centered(f.area(), 66, 28);
+    let area = crate::ui::centered(crate::ui::overlay_screen(app, f.area()), 66, 28);
     let inner = crate::ui::dialog_frame(f, app, area, title, true);
     let mut constraints: Vec<Constraint> = PROFILE_FIELDS.iter().map(|_| Constraint::Length(3)).collect();
     constraints.extend([
@@ -264,16 +264,16 @@ pub fn render_profile_editor(f: &mut Frame, app: &App, s: &ProfileEditorState) {
         rows[9],
     );
     error_line(f, app, rows[10], &s.error);
-    f.render_widget(
-        Paragraph::new(crate::ui::hints_line(
-            t,
-            &[
-                ("Tab/↑↓", "field"),
-                ("Space/←→", "change"),
-                ("Enter", "save"),
-                ("Esc", "cancel"),
-            ],
-        )),
-        rows[12],
-    );
+    crate::ui::footer(f, t, rows[12], &profile_editor_hints(s));
+}
+
+pub fn profile_editor_hints(s: &ProfileEditorState) -> Vec<crate::ui::Hint> {
+    use crate::ui::hints as h;
+    let mut v = match s.focus {
+        NOTIFY_STOP | SANDBOX_STOP => h(&[("Space", "toggle")]),
+        BRIEFING_STOP | HEADER_STOP => h(&[("←→", "change")]),
+        _ => vec![],
+    };
+    v.extend(h(&[("Tab/↑↓", "field"), ("Enter", "save"), ("Esc", "cancel")]));
+    v
 }

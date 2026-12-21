@@ -1,0 +1,30 @@
+---
+source: src/ui/snapshot_tests.rs
+expression: screen(&app)
+---
+ ◆ api    1 ● planner   2 ⠋ coder ·api   3 ! coder ·web   4 ✕ shell                    ! web 1  1/2 
+╭ ✻ planner ───────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                  │
+│                                                                                                  │
+│             ╭ Command palette ─────────────────────────────────────────────────────╮             │
+│             │ ❯ split                                                              │             │
+│             │ ──────────────────────────────────────────────────────────────────── │             │
+│             │ ▌Split view: show another tab beside this one                Alt+V   │             │
+│             │  Split view: take this tab out of the view             Alt+Shift+V   │             │
+│             │  Split view: focus the next pane                             Alt+J   │             │
+│             │  Split view: zoom this pane (toggle)                         Alt+Z   │             │
+│             │  Theme: rose-pine-dawn (light)                                       │             │
+│             │                                                                      │             │
+│             │                                                                      │             │
+│             │                                                                      │             │
+│             │                                                                      │             │
+│             │                                                                      │             │
+│             │                                                                      │             │
+│             │                                                                      │             │
+│             │                                                                      │             │
+│             │                                                                      │             │
+│             │                                                                      │             │
+│             │ ↑↓ move  Enter run  type to filter  Esc close                        │             │
+│             ╰──────────────────────────────────────────────────────────────────────╯             │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ PALETTE                                              ↑↓ move  Enter run  type to filter  Esc close

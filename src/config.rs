@@ -154,6 +154,10 @@ pub struct AppearanceConfig {
     pub show_status_bar: bool,
     /// How much to darken the screen behind popups, in percent (0 = off).
     pub backdrop_dim: u8,
+    /// Flash the terminal frame when a tab you aren't looking at needs you.
+    pub flash_attention: bool,
+    /// Show the workspace and how many tabs need you in the terminal's title.
+    pub terminal_title: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -310,6 +314,8 @@ impl Default for AppearanceConfig {
             ascii_icons: false,
             show_status_bar: true,
             backdrop_dim: 40,
+            flash_attention: true,
+            terminal_title: true,
         }
     }
 }

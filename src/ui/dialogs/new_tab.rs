@@ -100,7 +100,7 @@ pub fn handle_new_tab(app: &mut App, s: &mut NewTabState, key: KeyEvent) -> Mode
 pub fn render_new_tab(f: &mut Frame, app: &App, s: &NewTabState) {
     let t = &app.theme;
     let n = app.cfg.profiles.len() as u16;
-    let area = crate::ui::centered(f.area(), 64, (n + 12).min(26));
+    let area = crate::ui::centered(crate::ui::overlay_screen(app, f.area()), 64, (n + 12).min(26));
     let inner = crate::ui::dialog_frame(f, app, area, "New tab", true);
     let [filter_area, list_area, cwd_area, browse_area, err_area, footer] = Layout::vertical([
         Constraint::Length(2),
@@ -126,8 +126,8 @@ pub fn render_new_tab(f: &mut Frame, app: &App, s: &NewTabState) {
     let mut state = ListState::default().with_selected(Some(s.selected.min(matches.len().saturating_sub(1))));
     f.render_stateful_widget(
         List::new(items)
-            .highlight_style(Style::new().bg(t.selection_bg))
-            .highlight_symbol("▌"),
+            .highlight_style(crate::ui::list_highlight(t))
+            .highlight_symbol(crate::ui::LIST_SYMBOL),
         list_area,
         &mut state,
     );
@@ -142,37 +142,57 @@ pub fn render_new_tab(f: &mut Frame, app: &App, s: &NewTabState) {
     );
     browse_button(f, app, browse_area, s.focus == 2);
     error_line(f, app, err_area, &s.error);
-    f.render_widget(
-        Paragraph::new(crate::ui::hints_line(
-            t,
-            &[
-                ("↑↓", "move"),
-                ("Tab", "field / complete"),
-                ("Ctrl+O", "browse"),
-                ("Enter", "open"),
-                ("Esc", "cancel"),
-            ],
-        )),
-        footer,
-    );
+    crate::ui::footer(f, t, footer, &new_tab_hints(s));
+}
+
+pub fn new_tab_hints(s: &NewTabState) -> Vec<crate::ui::Hint> {
+    use crate::ui::hints as h;
+    match s.focus {
+        0 => h(&[
+            ("type", "to filter"),
+            ("↑↓", "choose"),
+            ("Enter", "open"),
+            ("Tab", "folder"),
+            ("Ctrl+O", "browse"),
+            ("Esc", "cancel"),
+        ]),
+        1 => h(&[
+            ("Enter", "open"),
+            ("Tab", "complete / next"),
+            ("↑↓", "field"),
+            ("Ctrl+O", "browse"),
+            ("Esc", "cancel"),
+        ]),
+        _ => h(&[("Enter", "browse"), ("Tab", "next"), ("↑", "field"), ("Esc", "cancel")]),
+    }
+}
+
+pub fn change_agent_hints() -> Vec<crate::ui::Hint> {
+    crate::ui::hints(&[
+        ("type", "to filter"),
+        ("↑↓", "choose"),
+        ("Enter", "change"),
+        ("Esc", "cancel"),
+    ])
 }
 
 /// Rows of a filtered profile list (icon, highlighted name, command).
 fn profile_items<'a>(app: &App, matches: &[(usize, Vec<usize>)], current: Option<&str>) -> Vec<ListItem<'a>> {
     let t = &app.theme;
+    let name_w = app
+        .cfg
+        .profiles
+        .iter()
+        .map(|p| p.name.chars().count())
+        .max()
+        .unwrap_or(0);
     matches
         .iter()
         .map(|(pi, hl)| {
             let p = &app.cfg.profiles[*pi];
             let mut spans = vec![Span::styled(format!("  {} ", p.icon), Style::new().fg(t.accent))];
-            for (i, c) in p.name.chars().enumerate() {
-                let st = if hl.contains(&i) {
-                    Style::new().fg(t.accent).bold()
-                } else {
-                    Style::new().fg(t.fg)
-                };
-                spans.push(Span::styled(c.to_string(), st));
-            }
+            spans.extend(crate::ui::fuzzy_spans(&p.name, hl, Style::new().fg(t.fg), t));
+            spans.push(Span::raw(" ".repeat(name_w.saturating_sub(p.name.chars().count()))));
             let cmd = if p.command.is_empty() {
                 app.cfg.shell()
             } else {
@@ -252,7 +272,7 @@ pub fn handle_change_agent(app: &mut App, s: &mut ChangeAgentState, key: KeyEven
 pub fn render_change_agent(f: &mut Frame, app: &App, s: &ChangeAgentState) {
     let t = &app.theme;
     let n = app.cfg.profiles.len() as u16;
-    let area = crate::ui::centered(f.area(), 64, (n + 8).min(24));
+    let area = crate::ui::centered(crate::ui::overlay_screen(app, f.area()), 64, (n + 8).min(24));
     let inner = crate::ui::dialog_frame(f, app, area, "Change agent", true);
     let [filter_area, list_area, note_area, footer] = Layout::vertical([
         Constraint::Length(2),
@@ -267,8 +287,8 @@ pub fn render_change_agent(f: &mut Frame, app: &App, s: &ChangeAgentState) {
     let mut state = ListState::default().with_selected(Some(s.selected.min(matches.len().saturating_sub(1))));
     f.render_stateful_widget(
         List::new(items)
-            .highlight_style(Style::new().bg(t.selection_bg))
-            .highlight_symbol("▌"),
+            .highlight_style(crate::ui::list_highlight(t))
+            .highlight_symbol(crate::ui::LIST_SYMBOL),
         list_area,
         &mut state,
     );
@@ -279,11 +299,5 @@ pub fn render_change_agent(f: &mut Frame, app: &App, s: &ChangeAgentState) {
         )),
         note_area,
     );
-    f.render_widget(
-        Paragraph::new(crate::ui::hints_line(
-            t,
-            &[("↑↓", "move"), ("Enter", "change"), ("Esc", "cancel")],
-        )),
-        footer,
-    );
+    crate::ui::footer(f, t, footer, &change_agent_hints());
 }

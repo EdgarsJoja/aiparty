@@ -1,0 +1,28 @@
+---
+source: src/ui/snapshot_tests.rs
+expression: screen(&app)
+---
+ ◆ api    1 ● planner   2 ⠋ coder ·api   3 ! coder ·web   4 ✕ shell                    ! web 1  1/2 
+╭ ✻ planner ───────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                  │
+│                 ╭ New tab ─────────────────────────────────────────────────────╮                 │
+│                 │ Agent profile                                                │                 │
+│                 │ ▌ type to filter…                                            │                 │
+│                 │ ▌  ❯ shell    /bin/sh                                        │                 │
+│                 │    ✻ claude   claude                                         │                 │
+│                 │    ◎ codex    codex                                          │                 │
+│                 │    ✦ gemini   gemini                                         │                 │
+│                 │    ◆ aider    aider                                          │                 │
+│                 │                                                              │                 │
+│                 │                                                              │                 │
+│                 │                                                              │                 │
+│                 │ Working directory                                            │                 │
+│                 │   /srv/project                                               │                 │
+│                 │    Browse…   choose the folder interactively (Ctrl+O)        │                 │
+│                 │                                                              │                 │
+│                 │ type to filter  ↑↓ choose  Enter open  Tab folder …          │                 │
+│                 ╰──────────────────────────────────────────────────────────────╯                 │
+│                                                                                                  │
+│                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ NEW TAB               type to filter  ↑↓ choose  Enter open  Tab folder  Ctrl+O browse  Esc cancel

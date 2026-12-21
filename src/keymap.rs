@@ -185,16 +185,23 @@ pub struct Keymap {
 impl Keymap {
     pub fn new(overrides: &BTreeMap<String, String>) -> Keymap {
         let mut km = Keymap::default();
-        for action in Action::bindable() {
-            let spec = overrides
-                .get(&action.name())
-                .map(String::as_str)
-                .unwrap_or(action.default_keys());
-            let chords = parse_chords(spec);
-            for c in &chords {
-                km.map.insert(*c, action);
+        // Defaults first, so a key the user chose wins over a default that
+        // (perhaps added in a newer version) uses the same chord.
+        for custom in [false, true] {
+            for action in Action::bindable() {
+                let Some(spec) = (match overrides.get(&action.name()) {
+                    Some(s) if custom => Some(s.as_str()),
+                    None if !custom => Some(action.default_keys()),
+                    _ => None,
+                }) else {
+                    continue;
+                };
+                let chords = parse_chords(spec);
+                for c in &chords {
+                    km.map.insert(*c, action);
+                }
+                km.by_action.insert(action, chords);
             }
-            km.by_action.insert(action, chords);
         }
         for name in overrides.keys() {
             if Action::from_name(name).is_none() {

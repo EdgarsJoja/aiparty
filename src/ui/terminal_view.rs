@@ -109,16 +109,184 @@ fn highlight(buf: &mut Buffer, area: Rect, sel: &crate::app::Selection, scroll: 
     }
 }
 
-pub fn render_pane(f: &mut Frame, app: &App, area: Rect) {
+/// The terminal area: the active tab, or the tabs of the split view.
+/// What an empty workspace shows (and aiparty, the first time): the agents to
+/// start here, by number, and the keys worth knowing.
+fn welcome(f: &mut Frame, app: &App, area: Rect) {
+    use crate::action::Action;
     let t = &app.theme;
     let ws = app.ws();
-    let tab = ws.active();
-    let focused = app.modes.is_empty();
-    let copy = app.copy.as_ref().filter(|c| tab.is_some_and(|t| t.id == c.tab));
-    let border_color = if copy.is_some() {
+    let (list, default) = app.welcome_choices();
+    let mut lines = vec![];
+    if app.first_run {
+        lines.push(Line::from(Span::styled(
+            "Welcome to aiparty",
+            Style::new().fg(t.accent).bold(),
+        )));
+        lines.push(Line::from(Span::styled(
+            "Run AI agents and shells side by side, in tabs and workspaces.",
+            Style::new().fg(t.muted),
+        )));
+    } else {
+        lines.push(Line::from(Span::styled(
+            format!("No tabs in {}", ws.name),
+            Style::new().fg(t.fg).bold(),
+        )));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(vec![
+        Span::styled("Start one in ", Style::new().fg(t.fg)),
+        Span::styled(super::input::tildify(&ws.root_dir), Style::new().fg(t.fg).bold()),
+        Span::styled(":", Style::new().fg(t.fg)),
+    ]));
+    lines.push(Line::from(""));
+    let name_w = list
+        .iter()
+        .map(|&i| app.cfg.profiles[i].name.chars().count())
+        .max()
+        .unwrap_or(0);
+    for (n, &pi) in list.iter().enumerate() {
+        let p = &app.cfg.profiles[pi];
+        let found = app.installed.get(&p.name).copied().unwrap_or(false);
+        let is_default = default == Some(pi);
+        let fg = if found { t.fg } else { t.muted };
+        let mut row = vec![
+            Span::styled(if is_default { "▌" } else { " " }, Style::new().fg(t.accent)),
+            super::button(t, &(n + 1).to_string(), is_default, false),
+            Span::styled(
+                format!(" {} ", p.icon),
+                Style::new().fg(if found { t.accent } else { t.muted }),
+            ),
+            Span::styled(format!("{:<name_w$}", p.name), Style::new().fg(fg).bold()),
+        ];
+        let what = if p.command.trim().is_empty() {
+            "a shell".to_string()
+        } else if found {
+            p.command.clone()
+        } else {
+            format!("{} (not found on PATH)", p.command)
+        };
+        row.push(Span::styled(format!("   {what}"), Style::new().fg(t.muted)));
+        if is_default {
+            row.push(Span::styled("   ← Enter", Style::new().fg(t.accent).bold()));
+        }
+        lines.push(Line::from(row));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(""));
+    let keys = [
+        (Action::NewTab, "new tab"),
+        (Action::NextTab, "next tab"),
+        (Action::Overview, "overview"),
+        (Action::CommandPalette, "palette"),
+        (Action::Help, "help"),
+    ];
+    let mut key_row = vec![];
+    for (i, (a, what)) in keys.iter().enumerate() {
+        let k = app.keymap.hint(*a);
+        let k = k.split(" / ").next().unwrap_or("").to_string();
+        if k.is_empty() {
+            continue;
+        }
+        if i > 0 {
+            key_row.push(Span::raw("   "));
+        }
+        key_row.push(Span::styled(k, Style::new().fg(t.accent).bold()));
+        key_row.push(Span::styled(format!(" {what}"), Style::new().fg(t.muted)));
+    }
+    lines.push(Line::from(key_row));
+
+    // Centre the block: as wide as its widest line, a third of the way down.
+    let w = lines.iter().map(|l| l.width()).max().unwrap_or(0) as u16;
+    let h = lines.len() as u16;
+    let x = area.x + area.width.saturating_sub(w) / 2;
+    let y = area.y + area.height.saturating_sub(h) / 3;
+    f.render_widget(
+        Paragraph::new(lines),
+        Rect::new(x, y, w.min(area.width), h.min(area.height.saturating_sub(y - area.y))),
+    );
+}
+
+/// Mark the search matches in view: the current one in the accent colour.
+fn highlight_matches(buf: &mut Buffer, area: Rect, sr: &crate::app::SearchState, scroll: usize, theme: &Theme) {
+    for row in 0..area.height {
+        let line = crate::app::line_of(row, scroll);
+        for (i, m) in sr.on_line(line) {
+            let bg = if sr.current == Some(i) {
+                theme.accent
+            } else {
+                theme.warning
+            };
+            for col in m.start..m.end.min(area.width) {
+                if let Some(c) = buf.cell_mut((area.x + col, area.y + row)) {
+                    c.set_style(Style::new().fg(theme.on(bg)).bg(bg));
+                }
+            }
+        }
+    }
+}
+
+/// The search prompt, on the bottom border of the pane: "/ query   3/17".
+fn search_bar(f: &mut Frame, app: &App, area: Rect, sr: &crate::app::SearchState) {
+    let t = &app.theme;
+    if area.width < 12 || area.height < 3 {
+        return;
+    }
+    let y = area.bottom() - 1;
+    let bar = Rect::new(area.x + 2, y, area.width - 4, 1);
+    f.render_widget(ratatui::widgets::Clear, bar);
+    f.render_widget(Block::new().style(Style::new().bg(t.surface)), bar);
+    let prompt = if sr.backward { " ? " } else { " / " };
+    f.render_widget(
+        Span::styled(prompt, Style::new().fg(t.accent).bg(t.surface).bold()),
+        Rect::new(bar.x, y, 3, 1),
+    );
+    let summary = format!(" {} ", sr.summary());
+    let sw = (summary.chars().count() as u16).min(bar.width.saturating_sub(4));
+    let color = if !sr.input.value.is_empty() && sr.matches.is_empty() {
+        t.error
+    } else {
+        t.muted
+    };
+    f.render_widget(
+        Paragraph::new(Span::styled(summary, Style::new().fg(color).bg(t.surface))),
+        Rect::new(bar.right() - sw, y, sw, 1),
+    );
+    let input = Rect::new(bar.x + 3, y, bar.width.saturating_sub(3 + sw + 1), 1);
+    sr.input.render(f, input, t, sr.editing, "search…");
+}
+
+pub fn render_pane(f: &mut Frame, app: &App, area: Rect) {
+    let rects = super::pane_rects(app.ws(), area);
+    if rects.is_empty() {
+        render_tab(f, app, area, None);
+    }
+    for (ti, r) in rects {
+        render_tab(f, app, r, Some(ti));
+    }
+}
+
+/// One tab in its bordered pane (`ti` None: the workspace has no tabs).
+fn render_tab(f: &mut Frame, app: &App, area: Rect, ti: Option<usize>) {
+    let t = &app.theme;
+    let ws = app.ws();
+    let tab = ti.and_then(|i| ws.tabs.get(i));
+    // The tab that gets the keys (the only one, unless the view is split).
+    let active = ti.is_none_or(|i| i == ws.active_tab);
+    let split = ws.is_split();
+    let focused = app.modes.is_empty() && active;
+    let copy = app
+        .copy
+        .as_ref()
+        .filter(|c| active && tab.is_some_and(|t| t.id == c.tab));
+    let border_color = if !active {
+        t.border
+    } else if copy.is_some() {
         t.info
     } else if app.passthrough {
         t.warning
+    } else if let Some(c) = app.attention_flash() {
+        c
     } else if focused {
         t.border_focused
     } else {
@@ -129,23 +297,33 @@ pub fn render_pane(f: &mut Frame, app: &App, area: Rect) {
         .border_type(super::border_type(app.cfg.appearance.border_style))
         .border_style(Style::new().fg(border_color));
 
-    if let Some(tab) = tab {
+    if let (Some(tab), Some(i)) = (tab, ti) {
         let icon = app
             .cfg
             .profile(&tab.profile)
             .map(|p| p.icon.clone())
             .unwrap_or_default();
-        let mut title = vec![Span::styled(
-            format!(" {icon} {} ", tab.title),
-            Style::new().fg(t.accent).bold(),
-        )];
+        // In a split view the number says which tab each pane is.
+        let num = if split { format!(" {}", i + 1) } else { String::new() };
+        let title_style = if active {
+            Style::new().fg(t.accent).bold()
+        } else {
+            Style::new().fg(t.muted).bold()
+        };
+        let mut title = vec![Span::styled(format!("{num} {icon} {} ", tab.title), title_style)];
         let wt = tab.session.as_ref().map(|s| s.title()).unwrap_or_default();
         if !wt.is_empty() && wt != tab.title {
             title.push(Span::styled(format!("{wt} "), Style::new().fg(t.muted)));
         }
         block = block.title(Line::from(title));
         let scroll = tab.session.as_ref().map(|s| s.scrollback()).unwrap_or(0);
-        let right = if copy.is_some() {
+        let search = copy.and_then(|c| c.search.as_ref());
+        let right = if let Some(sr) = search.filter(|s| !s.editing) {
+            Some(Span::styled(
+                format!(" COPY · {} ", sr.summary()),
+                Style::new().fg(t.info).bold(),
+            ))
+        } else if copy.is_some() {
             let what = match &app.selection {
                 Some(s) if s.lines => " COPY · lines ",
                 Some(_) => " COPY · selecting ",
@@ -153,12 +331,24 @@ pub fn render_pane(f: &mut Frame, app: &App, area: Rect) {
             };
             Some(Span::styled(what, Style::new().fg(t.info).bold()))
         } else if scroll > 0 {
+            let new = if tab.unseen_output {
+                " · ● new output below"
+            } else {
+                ""
+            };
+            let leave = if active { " · Esc to exit" } else { "" };
             Some(Span::styled(
-                format!(" ↑ scrollback {scroll} · Esc to exit "),
+                format!(" ↑ scrollback {scroll}{new}{leave} "),
                 Style::new().fg(t.info).bold(),
             ))
-        } else if app.passthrough {
+        } else if app.passthrough && active {
             Some(Span::styled(" PASSTHROUGH ", Style::new().fg(t.warning).bold()))
+        } else if ws.zoomed && active {
+            let key = app.keymap.hint(crate::action::Action::ZoomPane);
+            Some(Span::styled(
+                format!(" zoomed: 1 of {} panes · {key} ", ws.panes.len()),
+                Style::new().fg(t.info).bold(),
+            ))
         } else {
             None
         };
@@ -168,30 +358,12 @@ pub fn render_pane(f: &mut Frame, app: &App, area: Rect) {
     }
     let inner = block.inner(area);
     f.render_widget(block, area);
+    if let Some(sr) = copy.and_then(|c| c.search.as_ref()) {
+        search_bar(f, app, area, sr);
+    }
 
     let Some(tab) = tab else {
-        let text = vec![
-            Line::from(""),
-            Line::from(Span::styled("No tabs in this workspace", Style::new().fg(t.fg).bold())),
-            Line::from(""),
-            Line::from(vec![
-                Span::styled(
-                    app.keymap.hint(crate::action::Action::NewTab),
-                    Style::new().fg(t.accent).bold(),
-                ),
-                Span::styled(" new tab   ", Style::new().fg(t.muted)),
-                Span::styled(
-                    app.keymap.hint(crate::action::Action::WorkspaceManager),
-                    Style::new().fg(t.accent).bold(),
-                ),
-                Span::styled(" workspaces", Style::new().fg(t.muted)),
-            ]),
-        ];
-        let y = inner.y + inner.height / 3;
-        f.render_widget(
-            Paragraph::new(text).alignment(Alignment::Center),
-            Rect::new(inner.x, y, inner.width, 4.min(inner.height)),
-        );
+        welcome(f, app, inner);
         return;
     };
 
@@ -222,6 +394,9 @@ pub fn render_pane(f: &mut Frame, app: &App, area: Rect) {
         let scroll = session.scrollback();
         if let Some(sel) = app.selection.as_ref().filter(|s| s.tab == tab.id) {
             highlight(f.buffer_mut(), inner, sel, scroll, t);
+        }
+        if let Some(sr) = copy.and_then(|c| c.search.as_ref()) {
+            highlight_matches(f.buffer_mut(), inner, sr, scroll, t);
         }
         if let Some(c) = copy {
             let row = c.cursor.0 + scroll as i64;

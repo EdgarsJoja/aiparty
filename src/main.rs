@@ -7,6 +7,7 @@ mod clipboard;
 mod config;
 mod event;
 mod fuzzy;
+mod git;
 mod ipc;
 mod keymap;
 mod messaging;
@@ -73,6 +74,8 @@ fn main() -> Result<()> {
     }
     init_logging();
 
+    // No config yet: aiparty was never run here; it opens on its welcome screen.
+    let first_run = config::config_dir().is_some_and(|d| !d.join("config.toml").exists());
     let (cfg, config_path, config_warning) = config::load_or_create();
     let state = if cli.no_restore || !cfg.general.restore_session {
         None
@@ -107,7 +110,7 @@ fn main() -> Result<()> {
         prev_hook(info);
     }));
 
-    let result = app::App::new(cfg, config_path, state, &cli, &terminal).and_then(|mut app| {
+    let result = app::App::new(cfg, config_path, state, &cli, &terminal, first_run).and_then(|mut app| {
         if let Some(w) = &config_warning {
             app.notifier.toast_for(
                 "config.toml has an error (see the log)",

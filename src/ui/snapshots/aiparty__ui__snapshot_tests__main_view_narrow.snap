@@ -1,0 +1,16 @@
+---
+source: src/ui/snapshot_tests.rs
+expression: screen(&app)
+---
+ # api    1 * planner   2 | coder ·api  ›      ! web 1  1/2 
+╭ ✻ planner ───────────────────────────────────────────────╮
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+╰──────────────────────────────────────────────────────────╯
+ NORMAL   * idle     Alt+N next needing you  Alt+←/→ tabs …

@@ -1,0 +1,24 @@
+---
+source: src/ui/snapshot_tests.rs
+expression: screen(&app)
+---
+ ◆ scratch                                                                                      1/1 
+╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                  │
+│           No tabs in scratch                                                                     │
+│                                                                                                  │
+│           Start one in /srv/project:                                                             │
+│                                                                                                  │
+│           ▌ 1  ❯ shell    a shell   ← Enter                                                      │
+│             2  ✻ claude   claude (not found on PATH)                                             │
+│             3  ◎ codex    codex (not found on PATH)                                              │
+│             4  ✦ gemini   gemini (not found on PATH)                                             │
+│             5  ◆ aider    aider (not found on PATH)                                              │
+│                                                                                                  │
+│                                                                                                  │
+│           Alt+T new tab   Alt+→ next tab   Alt+O overview   Alt+P palette   Alt+? help           │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ NORMAL     1-5 start an agent  Enter start shell  Alt+T new tab  Alt+M workspaces  Alt+P palette …

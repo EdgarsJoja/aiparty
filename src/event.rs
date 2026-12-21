@@ -15,6 +15,8 @@ pub enum AppEvent {
     PtyExit(TabId, i32),
     /// A request from the `aiparty` CLI, with the channel to answer on.
     Ipc(crate::ipc::Request, Sender<crate::ipc::Response>),
+    /// Git status of a folder (None: not a repository, or git failed).
+    Git(std::path::PathBuf, Option<crate::git::GitInfo>),
 }
 
 /// Spawn the thread that forwards terminal input events.

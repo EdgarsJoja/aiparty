@@ -153,7 +153,7 @@ pub fn handle_key(app: &mut App, s: &mut ManagerState, key: KeyEvent) -> ModeRes
 
 pub fn render(f: &mut Frame, app: &App, s: &ManagerState) {
     let t = &app.theme;
-    let area = super::overlay_area(f.area());
+    let area = super::overlay_area(crate::ui::overlay_screen(app, f.area()));
     let inner = super::dialog_frame(f, app, area, "Workspaces", true);
     let [body, footer] = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(inner);
     let [left, right] = Layout::horizontal([Constraint::Percentage(38), Constraint::Percentage(62)])
@@ -199,14 +199,7 @@ pub fn render(f: &mut Frame, app: &App, s: &ManagerState) {
                 if active { "● " } else { "  " },
                 Style::new().fg(t.accent),
             )];
-            for (ci, ch) in w.name.chars().enumerate() {
-                let st = if matched.contains(&ci) {
-                    Style::new().fg(t.accent).bold().underlined()
-                } else {
-                    Style::new().fg(t.fg)
-                };
-                spans.push(Span::styled(ch.to_string(), st));
-            }
+            spans.extend(super::fuzzy_spans(&w.name, matched, Style::new().fg(t.fg), t));
             let n = w.tabs.len();
             let mut tail = format!("  {n} tab{}", if n == 1 { "" } else { "s" });
             let status = if w.needs_attention() {
@@ -234,8 +227,8 @@ pub fn render(f: &mut Frame, app: &App, s: &ManagerState) {
     let empty = items.is_empty();
     f.render_stateful_widget(
         List::new(items)
-            .highlight_style(Style::new().bg(t.selection_bg))
-            .highlight_symbol("▌"),
+            .highlight_style(crate::ui::list_highlight(t))
+            .highlight_symbol(crate::ui::LIST_SYMBOL),
         list_area,
         &mut state,
     );
@@ -304,19 +297,32 @@ pub fn render(f: &mut Frame, app: &App, s: &ManagerState) {
         }
     }
 
-    let hints: &[(&str, &str)] = if s.filtering {
-        &[("↑↓", "move"), ("Enter", "open"), ("Esc", "clear filter")]
-    } else {
-        &[
-            ("↑↓/jk", "move"),
+    crate::ui::footer(f, t, footer, &hints(app, s));
+}
+
+pub fn hints(app: &App, s: &ManagerState) -> Vec<crate::ui::Hint> {
+    use crate::ui::hints as h;
+    if s.filtering {
+        return h(&[
+            ("type", "to filter"),
+            ("↑↓", "move"),
             ("Enter", "open"),
-            ("n", "new"),
-            ("e", "edit"),
-            ("d", "delete"),
-            ("s", "stop/start"),
-            ("/", "filter"),
-            ("Esc", "close"),
-        ]
-    };
-    f.render_widget(Paragraph::new(super::hints_line(t, hints)), footer);
+            ("Esc", "clear filter"),
+        ]);
+    }
+    let list = filtered(app, s);
+    let selected = list
+        .get(s.selected.min(list.len().saturating_sub(1)))
+        .map(|(i, _)| &app.workspaces[*i]);
+    let mut v = h(&[("↑↓/jk", "move"), ("Enter", "open"), ("n", "new")]);
+    if let Some(w) = selected {
+        v.extend(h(&[("e", "edit"), ("d", "delete")]));
+        if w.running_count() > 0 {
+            v.extend(h(&[("s", "stop")]));
+        } else if w.tabs.iter().any(|t| t.status == AgentStatus::Stopped) {
+            v.extend(h(&[("s", "start")]));
+        }
+    }
+    v.extend(h(&[("/", "filter"), ("Esc", "close")]));
+    v
 }

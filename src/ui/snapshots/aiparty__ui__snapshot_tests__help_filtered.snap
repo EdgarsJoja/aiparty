@@ -1,0 +1,34 @@
+---
+source: src/ui/snapshot_tests.rs
+expression: screen(&app)
+---
+ ◆ api    1 ╭ Keyboard shortcuts ──────────────────────────────────────────────────────╮ web 1  1/2 
+╭ ✻ planner │ / pane                                                                   │───────────╮
+│           │                                                                          │           │
+│           │ Global                                                                   │           │
+│           │   Alt+J                     Split view: focus the next pane              │           │
+│           │   Alt+Z                     Split view: zoom this pane (toggle)          │           │
+│           │                                                                          │           │
+│           │ Split view (Alt+V)                                                       │           │
+│           │   Alt+J / mouse click       Focus the next pane / the clicked one        │           │
+│           │   Alt+← / Alt+→             A tab not shown replaces the focused pane    │           │
+│           │   Alt+Z                     Zoom the focused pane (toggle)               │           │
+│           │                                                                          │           │
+│           │ Mouse                                                                    │           │
+│           │   Mouse wheel               Scroll back (the pane under the pointer)     │           │
+│           │                                                                          │           │
+│           │                                                                          │           │
+│           │                                                                          │           │
+│           │                                                                          │           │
+│           │                                                                          │           │
+│           │                                                                          │           │
+│           │                                                                          │           │
+│           │                                                                          │           │
+│           │                                                                          │           │
+│           │                                                                          │           │
+│           │                                                                          │           │
+│           │                                                                          │           │
+│           │                                                                          │           │
+│           │ ↑↓ scroll  / change search  Esc clear search  any key close              │           │
+╰───────────╰──────────────────────────────────────────────────────────────────────────╯───────────╯
+ HELP                                   ↑↓ scroll  / change search  Esc clear search  any key close

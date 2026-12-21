@@ -252,7 +252,19 @@ impl PtySession {
         }
     }
 
+    /// (rows, cols) of the terminal.
+    pub fn size(&self) -> (u16, u16) {
+        let p = self.parser.lock().unwrap_or_else(|e| e.into_inner());
+        let (r, c) = p.screen().size();
+        (r.get(), c.get())
+    }
+
+    /// Resize the terminal (nothing happens if it already has that size, so
+    /// programs aren't asked to redraw for nothing).
     pub fn resize(&self, rows: u16, cols: u16) {
+        if self.size() == (rows.max(1), cols.max(1)) {
+            return;
+        }
         let _ = self.master.resize(PtySize {
             rows: rows.max(1),
             cols: cols.max(1),

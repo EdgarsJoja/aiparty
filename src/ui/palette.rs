@@ -80,6 +80,24 @@ impl PaletteState {
     }
 }
 
+pub fn hints(_app: &App, s: &PaletteState) -> Vec<crate::ui::Hint> {
+    use crate::ui::hints as h;
+    let matches = s.matches();
+    let enter = match matches.get(s.selected).map(|(i, _)| &s.entries[*i].cmd) {
+        Some(PaletteCmd::Action(_)) => "run",
+        Some(PaletteCmd::Workspace(_)) => "open workspace",
+        Some(PaletteCmd::Tab(..)) => "open tab",
+        Some(PaletteCmd::Theme(_)) => "use theme",
+        None => "",
+    };
+    let mut v = vec![];
+    if !enter.is_empty() {
+        v.extend(h(&[("↑↓", "move"), ("Enter", enter)]));
+    }
+    v.extend(h(&[("type", "to filter"), ("Esc", "close")]));
+    v
+}
+
 pub fn handle_key(app: &mut App, s: &mut PaletteState, key: KeyEvent) -> ModeResult {
     let matches = s.matches();
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -129,12 +147,14 @@ pub fn handle_key(app: &mut App, s: &mut PaletteState, key: KeyEvent) -> ModeRes
 
 pub fn render(f: &mut Frame, app: &App, s: &PaletteState) {
     let t = &app.theme;
-    let screen = f.area();
+    let screen = crate::ui::overlay_screen(app, f.area());
     let w = 72.min(screen.width.saturating_sub(4));
     let h = 20.min(screen.height.saturating_sub(4));
     let area = Rect::new(screen.x + (screen.width - w) / 2, screen.y + screen.height / 6, w, h);
     let inner = super::dialog_frame(f, app, area, "Command palette", true);
-    let [input_area, list_area] = Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(inner);
+    let [input_area, list_area, footer] =
+        Layout::vertical([Constraint::Length(2), Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+    super::footer(f, t, footer, &hints(app, s));
 
     f.render_widget(Span::styled("❯ ", Style::new().fg(t.accent).bold()), input_area);
     s.input.render(
@@ -156,18 +176,7 @@ pub fn render(f: &mut Frame, app: &App, s: &PaletteState) {
         .iter()
         .map(|(idx, hl)| {
             let e = &s.entries[*idx];
-            let mut spans: Vec<Span> = e
-                .label
-                .chars()
-                .enumerate()
-                .map(|(i, c)| {
-                    if hl.contains(&i) {
-                        Span::styled(c.to_string(), Style::new().fg(t.accent).bold())
-                    } else {
-                        Span::styled(c.to_string(), Style::new().fg(t.fg))
-                    }
-                })
-                .collect();
+            let mut spans = super::fuzzy_spans(&e.label, hl, Style::new().fg(t.fg), t);
             let used = e.label.chars().count() + e.hint.chars().count() + 3;
             spans.push(Span::raw(" ".repeat((list_area.width as usize).saturating_sub(used))));
             spans.push(Span::styled(e.hint.clone(), Style::new().fg(t.muted)));
@@ -177,8 +186,8 @@ pub fn render(f: &mut Frame, app: &App, s: &PaletteState) {
     let mut state = ListState::default().with_selected(Some(s.selected.min(matches.len().saturating_sub(1))));
     f.render_stateful_widget(
         List::new(items)
-            .highlight_style(Style::new().bg(t.selection_bg))
-            .highlight_symbol("▌"),
+            .highlight_style(crate::ui::list_highlight(t))
+            .highlight_symbol(crate::ui::LIST_SYMBOL),
         list_area,
         &mut state,
     );

@@ -13,10 +13,79 @@ use crate::pty::AgentStatus;
 /// Tabs that have worked at least this long show for how long.
 const SHOW_WORKING_AFTER: Duration = Duration::from_secs(10);
 
+/// Where things are in the tab bar, for the mouse.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Hits {
+    /// The workspace name on the left: (x, width).
+    pub workspace: (u16, u16),
+    /// Each tab shown: (tab index, x, width).
+    pub tabs: Vec<(usize, u16, u16)>,
+    /// The "‹" / "›" markers, when tabs are scrolled out of view.
+    pub more_left: Option<u16>,
+    pub more_right: Option<u16>,
+    /// The right end (other workspaces needing you, position): (x, width).
+    pub right: (u16, u16),
+}
+
+impl Hits {
+    /// The tab at column `x`.
+    pub fn tab_at(&self, x: u16) -> Option<usize> {
+        self.tabs
+            .iter()
+            .find(|(_, tx, w)| x >= *tx && x < tx + w)
+            .map(|(i, _, _)| *i)
+    }
+}
+
+/// A short suffix telling tabs with the same title apart: the last folder
+/// of their directory, or the git branch when that is the same too.
+fn disambiguator(app: &App, ti: usize) -> Option<String> {
+    let ws = app.ws();
+    let tab = &ws.tabs[ti];
+    let twins: Vec<&crate::model::Tab> = ws.tabs.iter().filter(|o| o.title == tab.title).collect();
+    if twins.len() < 2 {
+        return None;
+    }
+    let base = |t: &crate::model::Tab| {
+        t.cwd
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "/".into())
+    };
+    let mine = base(tab);
+    if twins.iter().filter(|o| base(o) == mine).count() < 2 {
+        return Some(mine);
+    }
+    let branch = app.git_info(&tab.cwd).map(|g| g.branch.clone());
+    match branch {
+        Some(b)
+            if twins
+                .iter()
+                .filter(|o| app.git_info(&o.cwd).map(|g| &g.branch) == Some(&b))
+                .count()
+                < 2 =>
+        {
+            Some(b)
+        }
+        _ => None,
+    }
+}
+
 pub fn render(f: &mut Frame, app: &App, area: Rect) {
+    let (line, _) = build(app, area);
+    f.render_widget(Paragraph::new(line).style(Style::new().bg(app.theme.surface)), area);
+}
+
+/// The tab bar's geometry, for mouse clicks.
+pub fn hits(app: &App, area: Rect) -> Hits {
+    build(app, area).1
+}
+
+fn build<'a>(app: &App, area: Rect) -> (Line<'a>, Hits) {
     let t = &app.theme;
     let ws = app.ws();
     let ascii = app.cfg.appearance.ascii_icons;
+    let shown = if ws.is_split() { ws.visible_tabs() } else { vec![] };
 
     let ws_label = format!(" {} {} ", if ascii { "#" } else { "◆" }, ws.name);
     // Other workspaces that need you, by name, so they're seen from here.
@@ -52,6 +121,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
                 Some(p) => format!(" {} {} ", p.icon, tab.title),
                 None => format!(" {} ", tab.title),
             };
+            let twin = disambiguator(app, i).map(|d| format!("·{d} "));
             if tab.status == AgentStatus::Working
                 && let Some(d) = tab.working_since.map(|s| now.saturating_duration_since(s))
                 && d >= SHOW_WORKING_AFTER
@@ -62,6 +132,9 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
                 Style::new().bg(t.tab_active_bg).fg(t.tab_active_fg).bold()
             } else if tab.attention {
                 Style::new().fg(t.warning)
+            } else if shown.contains(&i) {
+                // Shown in the split view: brighter, underlined.
+                Style::new().fg(t.fg).underlined()
             } else {
                 Style::new().fg(t.tab_inactive_fg)
             };
@@ -73,6 +146,15 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
                 Span::styled(label.clone(), base),
             ];
             let mut w = num.width() + 1 + icon.width() + label.width();
+            if let Some(twin) = twin {
+                w += twin.width();
+                let st = if active {
+                    base.not_bold()
+                } else {
+                    Style::new().fg(t.muted)
+                };
+                spans.push(Span::styled(twin, st));
+            }
             let pending = ws.pending_for(tab.id);
             if pending > 0 {
                 let mail = if app.cfg.appearance.ascii_icons { "@" } else { "✉" };
@@ -112,22 +194,37 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
         }
     }
 
+    let mut hits = Hits {
+        workspace: (area.x, ws_label.width() as u16),
+        ..Hits::default()
+    };
     let mut spans = vec![
         Span::styled(ws_label, Style::new().bg(t.accent).fg(t.accent_fg).bold()),
         Span::raw(" "),
     ];
+    let mut x = area.x + hits.workspace.1 + 1;
+    if start > 0 {
+        hits.more_left = Some(x);
+    }
     spans.push(Span::styled(
         if start > 0 { "‹" } else { " " },
         Style::new().fg(t.muted),
     ));
-    for (spans_i, _) in tabs[start..end].iter() {
+    x += 1;
+    for (i, (spans_i, w)) in tabs[start..end].iter().enumerate() {
+        hits.tabs.push((start + i, x, *w as u16));
+        x += *w as u16 + 1;
         spans.extend(spans_i.iter().cloned());
         spans.push(Span::raw(" "));
+    }
+    if end < n {
+        hits.more_right = Some(x);
     }
     spans.push(Span::styled(if end < n { "›" } else { " " }, Style::new().fg(t.muted)));
     let left_w: usize = spans.iter().map(|s| s.width()).sum();
     let pad = (area.width as usize).saturating_sub(left_w + right_label.width());
     spans.push(Span::raw(" ".repeat(pad)));
+    hits.right = (area.x + (left_w + pad) as u16, right_label.width() as u16);
     spans.push(Span::styled(
         right_label,
         if other_attention {
@@ -137,10 +234,7 @@ pub fn render(f: &mut Frame, app: &App, area: Rect) {
         },
     ));
     let _ = used;
-    f.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::new().bg(t.surface)),
-        area,
-    );
+    (Line::from(spans), hits)
 }
 
 /// "12s", "4m", "1h20m": how long a tab has been working, kept short.
