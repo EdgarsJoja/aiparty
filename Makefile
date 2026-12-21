@@ -1,7 +1,7 @@
 PREFIX ?= $(HOME)/.local
 BIN    := target/release/aiparty
 
-.PHONY: build install uninstall screenshots
+.PHONY: build install uninstall screenshots hooks
 
 build:
 	cargo build --release --locked
@@ -17,3 +17,7 @@ screenshots:
 	rm -rf target/screenshots
 	cargo test --test e2e screenshots -- --ignored
 	python3 scripts/render_screenshots.py
+
+# Check formatting before every commit, as CI does.
+hooks:
+	git config core.hooksPath .githooks

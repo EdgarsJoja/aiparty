@@ -200,6 +200,18 @@ impl Harness {
         std::fs::read_to_string(self.dir.join("cfg/aiparty/config.toml")).unwrap_or_default()
     }
 
+    /// Wait until the saved config satisfies `ok` (aiparty writes it asynchronously).
+    fn wait_config(&self, what: &str, ok: impl Fn(&str) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if ok(&self.config()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("config never had {what}:\n{}", self.config());
+    }
+
     fn quit(mut self) {
         self.send(b"\x1bq"); // Alt+Q
         if self.screen().contains("Quit aiparty?") {
@@ -1275,7 +1287,7 @@ fn settings_themes_and_palette() {
     h.send(ENTER);
     h.wait_for("Desktop notifications", 3);
     h.text(" ");
-    assert!(h.config().contains("desktop = false"), "{}", h.config());
+    h.wait_config("desktop = false", |c| c.contains("desktop = false"));
 
     // Messaging -> require approval on.
     h.send(b"\t");
@@ -1284,7 +1296,7 @@ fn settings_themes_and_palette() {
     h.wait_for("Require my approval for messages", 3);
     h.send(DOWN);
     h.text(" ");
-    assert!(h.config().contains("require_approval = true"), "{}", h.config());
+    h.wait_config("require_approval = true", |c| c.contains("require_approval = true"));
 
     // Appearance -> next theme.
     h.send(b"\t");
@@ -1292,11 +1304,9 @@ fn settings_themes_and_palette() {
     h.send(ENTER);
     h.wait_for("Border style", 3);
     h.send(RIGHT);
-    assert!(
-        h.config().contains("theme = \"catppuccin-macchiato\""),
-        "{}",
-        h.config()
-    );
+    h.wait_config("theme = \"catppuccin-macchiato\"", |c| {
+        c.contains("theme = \"catppuccin-macchiato\"")
+    });
 
     // Keybindings: rebind "Previous tab" to Alt+H, then reset it.
     h.send(b"\t");
@@ -1307,9 +1317,9 @@ fn settings_themes_and_palette() {
     h.send(ENTER);
     h.wait_for("press a key", 3);
     h.send(b"\x1bh");
-    assert!(h.config().contains("prev_tab = \"alt+h\""), "{}", h.config());
+    h.wait_config("prev_tab = \"alt+h\"", |c| c.contains("prev_tab = \"alt+h\""));
     h.send(b"\x1b[3~"); // Delete resets
-    assert!(!h.config().contains("prev_tab"), "{}", h.config());
+    h.wait_config("no prev_tab", |c| !c.contains("prev_tab"));
     h.send(ESC);
     h.wait_gone("Keybindings", 3);
 
@@ -1318,7 +1328,7 @@ fn settings_themes_and_palette() {
     h.wait_for("Command palette", 3);
     h.text("theme dracula");
     h.send(ENTER);
-    assert!(h.config().contains("theme = \"dracula\""), "{}", h.config());
+    h.wait_config("theme = \"dracula\"", |c| c.contains("theme = \"dracula\""));
 
     // Test notification shows a toast.
     h.send(b"\x1bp");

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Refuse commits that would fail CI's `cargo fmt --check`.
+# Enable with: make hooks   (or: git config core.hooksPath .githooks)
+if ! cargo fmt --check >/dev/null 2>&1; then
+    echo "pre-commit: code is not formatted. Run 'cargo fmt', re-add the files, and commit again." >&2
+    exit 1
+fi
