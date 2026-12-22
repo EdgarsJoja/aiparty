@@ -2,12 +2,15 @@
 source: src/ui/snapshot_tests.rs
 expression: screen(&app)
 ---
- ◆ default                                                                                      1/1 
+     ▄▀    aiparty v0.1.0                                                                           
+   ▄███▄   nothing running                                                                          
+    >_      ◆ default                                                                           1/1 
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│                                                                                                  │
-│                                                                                                  │
-│           Welcome to aiparty                                                                     │
-│           Run AI agents and shells side by side, in tabs and workspaces.                         │
+│                 ▄▀                                                                               │
+│               ▄███▄                                                                              │
+│           ▄█████████▄   Welcome to aiparty                                                       │
+│           ██▄▀███████   Run AI agents and shells side by side, in tabs and workspaces.           │
+│           ▀█▄██▄▄▄██▀                                                                            │
 │                                                                                                  │
 │           Start one in /srv/project:                                                             │
 │                                                                                                  │
@@ -19,9 +22,6 @@ expression: screen(&app)
 │                                                                                                  │
 │                                                                                                  │
 │           Alt+T new tab   Alt+→ next tab   Alt+O overview   Alt+P palette   Alt+? help           │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯

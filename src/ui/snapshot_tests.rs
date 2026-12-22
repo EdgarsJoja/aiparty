@@ -84,6 +84,12 @@ fn main_view() {
 }
 
 #[test]
+fn main_view_with_logo_header() {
+    let app = demo(100, 26);
+    insta::assert_snapshot!(screen(&app));
+}
+
+#[test]
 fn main_view_narrow() {
     let mut app = demo(60, 12);
     app.cfg.appearance.ascii_icons = true;
@@ -380,4 +386,66 @@ fn flash_colours_the_frame() {
     app.flash_since = Some(std::time::Instant::now());
     let buf = draw(&app);
     assert_eq!(buf[(0, 1)].fg, app.theme.warning);
+}
+
+#[test]
+fn headline_names_what_alt_n_opens() {
+    use crate::notify::NotifyKind;
+    use std::time::{Duration, Instant};
+    let head = |app: &App| crate::ui::headline::headline(app).text();
+    let ago = |secs| Instant::now().checked_sub(Duration::from_secs(secs));
+
+    // The next waiting tab, how long, and how many more there are.
+    let mut app = demo(100, 26);
+    app.workspaces[0].tabs[2].last_event = ago(200).map(|t| (NotifyKind::NeedsInput, t));
+    assert_eq!(head(&app), "! coder waiting 3m · +1 more · Alt+N");
+    // Alt+N goes there, then on to the other workspace.
+    app.do_action(crate::action::Action::NextNeedsInput);
+    assert_eq!((app.active_ws, app.ws().active_tab), (0, 2));
+    assert_eq!(head(&app), "! frontend waiting (web) · Alt+N");
+
+    // Finished goes after waiting, and is about the time since.
+    let mut app = demo(100, 26);
+    let planner = &mut app.workspaces[0].tabs[1];
+    planner.status = AgentStatus::Idle;
+    planner.attention = true;
+    planner.last_event = ago(125).map(|t| (NotifyKind::Finished, t));
+    assert!(head(&app).starts_with("! coder waiting · +2 more"), "{}", head(&app));
+    app.workspaces[0].tabs[2].status = AgentStatus::Idle;
+    app.workspaces[0].tabs[2].attention = false;
+    app.workspaces[1].tabs[0].status = AgentStatus::Working;
+    assert_eq!(head(&app), "● coder finished 2m ago · Alt+N");
+
+    // From a waiting tab, the others are taken in turn: each is reached.
+    let mut app = demo(100, 26);
+    app.workspaces[0].tabs[3].attention = true; // exited with 1
+    app.workspaces[0].tabs[1].attention = true;
+    let mut seen = vec![];
+    for _ in 0..4 {
+        app.do_action(crate::action::Action::NextNeedsInput);
+        seen.push((app.active_ws, app.ws().active_tab));
+    }
+    for tab in [(0, 1), (0, 2), (0, 3), (1, 0)] {
+        assert!(seen.contains(&tab), "{tab:?} not in {seen:?}");
+    }
+}
+
+#[test]
+fn headline_when_nothing_needs_you() {
+    use std::time::{Duration, Instant};
+    let head = |app: &App| crate::ui::headline::headline(app).text();
+    let mut app = demo(100, 26);
+    app.workspaces[0].tabs[2].status = AgentStatus::Working;
+    app.workspaces[0].tabs[2].attention = false;
+    app.workspaces[1].tabs[0].status = AgentStatus::Working;
+    app.workspaces[1].tabs[0].working_since = Instant::now().checked_sub(Duration::from_secs(750));
+    assert_eq!(head(&app), "3 working · longest: frontend 12m");
+    for w in &mut app.workspaces {
+        for t in &mut w.tabs {
+            t.status = AgentStatus::Idle;
+        }
+    }
+    assert_eq!(head(&app), "all idle");
+    app.workspaces[0].tabs[0].status = AgentStatus::NeedsInput;
+    assert_eq!(head(&app), "nothing else needs you");
 }

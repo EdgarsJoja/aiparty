@@ -26,7 +26,8 @@ pub fn layout(app: &App, area: Rect) -> Placed {
     let toasts = &app.notifier.toasts;
     let w = 46.min(area.width);
     let x = area.x + area.width - w - 1.min(area.width - w);
-    let mut y = area.y + 1;
+    // Below the tab bar, so the tabs stay visible and clickable.
+    let mut y = super::main_layout(area, &app.cfg.appearance).tabbar.bottom();
     let mut out = vec![];
     for i in (0..toasts.len()).rev() {
         if out.len() >= MAX_SHOWN || y + TOAST_H > area.bottom() {

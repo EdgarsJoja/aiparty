@@ -2,7 +2,7 @@
 source: src/ui/snapshot_tests.rs
 expression: screen(&app)
 ---
- ◆ a╭ Message board · api ───────────────────────────────────────────────────────────────────────────────╮1/2 
+ >_ ╭ Message board · api ───────────────────────────────────────────────────────────────────────────────╮1/2 
 ╭ ✻ │ ╭ Messages (1) · 1 to approve ───────────────────────╮╭ Message ─────────────────────────────────╮ │───╮
 │   │ │▌⚠ just now planner → coder  please review the schem││From  tab "planner" (claude, /srv/project)│ │   │
 │   │ │                                                    ││To    coder                               │ │   │

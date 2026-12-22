@@ -2,10 +2,13 @@
 source: src/ui/snapshot_tests.rs
 expression: screen(&app)
 ---
- ◆ scratch                                                                                      1/1 
+ >_  ◆ scratch                                                                                  1/1 
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│                                                                                                  │
-│           No tabs in scratch                                                                     │
+│                 ▄▀                                                                               │
+│               ▄███▄                                                                              │
+│           ▄█████████▄   No tabs in scratch                                                       │
+│           ██▄▀███████                                                                            │
+│           ▀█▄██▄▄▄██▀                                                                            │
 │                                                                                                  │
 │           Start one in /srv/project:                                                             │
 │                                                                                                  │
@@ -17,8 +20,5 @@ expression: screen(&app)
 │                                                                                                  │
 │                                                                                                  │
 │           Alt+T new tab   Alt+→ next tab   Alt+O overview   Alt+P palette   Alt+? help           │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
  NORMAL     1-5 start an agent  Enter start shell  Alt+T new tab  Alt+M workspaces  Alt+P palette …

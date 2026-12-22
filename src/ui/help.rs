@@ -367,7 +367,13 @@ pub fn render(f: &mut Frame, app: &App, s: &HelpState) {
         "Tip: Alt keys not working? Enable \"Option sends Esc+\" (macOS) or use a kitty-protocol terminal.".into(),
     ));
 
-    let lines = visible(app, &lines, &s.filter.value);
+    let mut lines = visible(app, &lines, &s.filter.value);
+    if s.filter.value.is_empty() && !app.cfg.appearance.ascii_icons && body.height >= 20 {
+        let about = Span::styled("Many CLI AI agents, side by side", Style::new().fg(t.muted));
+        let mut top = super::logo::beside(t, vec![super::logo::name(t), Line::from(about)]);
+        top.push(Line::from(""));
+        lines.splice(0..0, top);
+    }
     let max_scroll = (lines.len() as u16).saturating_sub(body.height);
     f.render_widget(Paragraph::new(lines).scroll((s.scroll.min(max_scroll), 0)), body);
     crate::ui::footer(f, t, footer, &hints(s));

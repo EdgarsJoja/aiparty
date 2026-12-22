@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use crate::event::TabId;
 use crate::messaging::{Message, MsgState, PendingEnter};
+use crate::notify::NotifyKind;
 use crate::pty::{AgentStatus, PtySession};
 
 pub struct Tab {
@@ -19,6 +20,8 @@ pub struct Tab {
     pub working_since: Option<Instant>,
     /// Something happened while the tab wasn't visible.
     pub attention: bool,
+    /// The last thing worth telling the user about, and when it happened.
+    pub last_event: Option<(NotifyKind, Instant)>,
     /// Briefing to paste once the agent is first idle (first-message mode).
     pub briefing_pending: Option<String>,
     /// Enter to press (and confirm) after pasted text.
@@ -50,6 +53,16 @@ pub struct Tab {
 }
 
 impl Tab {
+    /// Waiting for input, or something happened in it that you haven't seen.
+    pub fn needs_you(&self) -> bool {
+        self.attention || self.status == AgentStatus::NeedsInput
+    }
+
+    /// Needs you and can't go on by itself: waiting for input, or crashed.
+    pub fn is_blocked(&self) -> bool {
+        self.status == AgentStatus::NeedsInput || (self.attention && matches!(self.status, AgentStatus::Exited(_)))
+    }
+
     /// The profile that describes what currently runs in the tab.
     pub fn effective_profile(&self) -> &str {
         self.detected.as_deref().unwrap_or(&self.profile)
@@ -80,6 +93,7 @@ impl Tab {
             last_input: None,
             working_since: None,
             attention: false,
+            last_event: None,
             briefing_pending: None,
             pending_enter: None,
             draft: 0,
@@ -296,9 +310,7 @@ impl Workspace {
     }
 
     pub fn needs_attention(&self) -> bool {
-        self.tabs
-            .iter()
-            .any(|t| t.attention || t.status == AgentStatus::NeedsInput)
+        self.tabs.iter().any(Tab::needs_you)
     }
 
     pub fn any_working(&self) -> bool {

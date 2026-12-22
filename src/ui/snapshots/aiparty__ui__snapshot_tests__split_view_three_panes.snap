@@ -2,7 +2,7 @@
 source: src/ui/snapshot_tests.rs
 expression: screen(&app)
 ---
- ◆ api    1 ● planner   2 ⠋ coder ·api   3 ! coder ·web   4 ✕ shell                                        ! web 1  1/2 
+ >_  ◆ api    1 ● planner   2 ⠋ coder ·api   3 ! coder ·web   4 ✕ shell                                    ! web 1  1/2 
 ╭ 1 ✻ planner ─────────────────────────────────────────────╮╭ 2 ◎ coder ───────────────────────────────────────────────╮
 │                                                          ││                                                          │
 │                                                          ││                                                          │

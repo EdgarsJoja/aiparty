@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=aiparty
+Comment=Run many CLI AI agents side by side
+Exec=aiparty
+Icon=aiparty
+Terminal=true
+Categories=Development;
+Keywords=terminal;agents;ai;

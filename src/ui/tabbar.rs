@@ -88,6 +88,10 @@ fn build<'a>(app: &App, area: Rect) -> (Line<'a>, Hits) {
     let shown = if ws.is_split() { ws.visible_tabs() } else { vec![] };
 
     let ws_label = format!(" {} {} ", if ascii { "#" } else { "◆" }, ws.name);
+    // The logo's face, when there's no room for the header with all of it.
+    let look = &app.cfg.appearance;
+    let small = look.show_logo && super::main_layout(app.screen, look).header.is_none();
+    let badge = if small && area.width >= 60 { " >_ " } else { "" };
     // Other workspaces that need you, by name, so they're seen from here.
     let others: Vec<(&str, usize)> = app
         .workspaces
@@ -166,7 +170,7 @@ fn build<'a>(app: &App, area: Rect) -> (Line<'a>, Hits) {
         })
         .collect();
 
-    let fixed = ws_label.width() + right_label.width() + 2;
+    let fixed = badge.width() + ws_label.width() + right_label.width() + 2;
     let avail = (area.width as usize).saturating_sub(fixed + 2);
 
     // Choose a window of tabs that contains the active one.
@@ -195,14 +199,15 @@ fn build<'a>(app: &App, area: Rect) -> (Line<'a>, Hits) {
     }
 
     let mut hits = Hits {
-        workspace: (area.x, ws_label.width() as u16),
+        workspace: (area.x + badge.width() as u16, ws_label.width() as u16),
         ..Hits::default()
     };
     let mut spans = vec![
+        Span::styled(badge, Style::new().fg(t.accent).bold()),
         Span::styled(ws_label, Style::new().bg(t.accent).fg(t.accent_fg).bold()),
         Span::raw(" "),
     ];
-    let mut x = area.x + hits.workspace.1 + 1;
+    let mut x = hits.workspace.0 + hits.workspace.1 + 1;
     if start > 0 {
         hits.more_left = Some(x);
     }
@@ -238,7 +243,7 @@ fn build<'a>(app: &App, area: Rect) -> (Line<'a>, Hits) {
 }
 
 /// "12s", "4m", "1h20m": how long a tab has been working, kept short.
-fn working_time(d: Duration) -> String {
+pub(super) fn working_time(d: Duration) -> String {
     let s = d.as_secs();
     match s {
         0..60 => format!("{s}s"),

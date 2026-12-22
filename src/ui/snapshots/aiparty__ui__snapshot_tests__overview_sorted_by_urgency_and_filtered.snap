@@ -2,10 +2,10 @@
 source: src/ui/snapshot_tests.rs
 expression: screen(&app)
 ---
- ◆ a╭ Overview ────────────────────────────────────────────────────────────────────────────────────────────────────╮1/2 
-╭ ✻ │ 2 tabs · 1 needs you · 1 working   all workspaces · by urgency   / cod                                       │───╮
-│   │                                                                                                              │   │
-│   │ ╭ 3 ! coder ──────────────────────────── needs input ╮╭ 2 ⠋ coder ──────────────────────────────── working ╮ │   │
+    ╭ Overview ────────────────────────────────────────────────────────────────────────────────────────────────────╮    
+   ▄│ 2 tabs · 1 needs you · 1 working   all workspaces · by urgency   / cod                                       │    
+    │                                                                                                              │1/2 
+╭ ✻ │ ╭ 3 ! coder ──────────────────────────── needs input ╮╭ 2 ⠋ coder ──────────────────────────────── working ╮ │───╮
 │   │ │                                                    ││                                                    │ │   │
 │   │ │                                                    ││                                                    │ │   │
 │   │ │                                                    ││                                                    │ │   │

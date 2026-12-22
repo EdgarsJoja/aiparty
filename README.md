@@ -1,3 +1,5 @@
+<img src="assets/aiparty.svg" width="112" alt="aiparty logo: a terminal cursor in a party hat">
+
 # aiparty
 
 A keyboard-driven terminal UI for running many CLI AI agents (Claude Code, Codex, Gemini, Aider, shells) side by side.
@@ -8,7 +10,7 @@ Each **tab** is a real terminal (PTY) and tabs are grouped into **workspaces**.
 ## Install
 
 ```sh
-make install                         # optimized build → ~/.local/bin/aiparty
+make install                         # optimized build → ~/.local/bin/aiparty, plus icon and app menu entry
 sudo make install PREFIX=/usr/local  # or system-wide
 cargo install --path . --locked      # or via cargo → ~/.cargo/bin/aiparty
 make uninstall                       # remove (same PREFIX as install)
@@ -215,7 +217,8 @@ bell + OSC 9/777, in-app toast, plus a badge on the tab and the workspace. When 
 needing you, the terminal frame flashes, and the terminal's title says how many tabs wait (`(2!) aiparty · api`); both
 can be turned off in Settings → Appearance. The same toast raised again is counted (`×3`) instead of repeated, and
 toasts that don't fit are summed up as "+N more". There's a cooldown per tab, and DND
-(Alt+D) silences everything except badges. By default the tab you are looking at doesn't notify, and "finished" means
+(Alt+D) silences everything except badges. The line beside the logo names the next tab that needs you and since when (Alt+N or a
+click opens it; waiting and crashed tabs go first), or else who has been working longest. By default the tab you are looking at doesn't notify, and "finished" means
 it worked for at least 30 s. All of this can be toggled in **Settings → Notifications**, and each agent profile can
 opt out with `notify = false`.
 
@@ -243,7 +246,7 @@ notify = true
 ```
 
 Other tables are `[general]` (default shell and folder, session restore, scrollback), `[appearance]` (border style,
-ASCII icons, status bar, popup dimming, `flash_attention`, `terminal_title`) and `[messaging]`; profiles also take `args`, `env`, `briefing`, `briefing_args`,
+ASCII icons, `show_logo`, status bar, popup dimming, `flash_attention`, `terminal_title`) and `[messaging]`; profiles also take `args`, `env`, `briefing`, `briefing_args`,
 `message_header` and `sandboxed`. Everything is editable in the Settings screen (Alt+S), which is the easiest way to
 discover the options.
 

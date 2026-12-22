@@ -22,7 +22,7 @@ pub fn state_dir() -> Option<PathBuf> {
 
 /// Write `contents` to `path` through a temporary file and a rename, so a
 /// crash or a full disk never leaves a truncated file behind.
-pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
@@ -31,7 +31,7 @@ pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
     name.push(".tmp");
     let tmp = path.with_file_name(name);
     let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(contents.as_bytes())?;
+    f.write_all(contents.as_ref())?;
     f.sync_all()?;
     drop(f);
     std::fs::rename(&tmp, path)
@@ -151,6 +151,8 @@ impl BorderStyle {
 pub struct AppearanceConfig {
     pub border_style: BorderStyle,
     pub ascii_icons: bool,
+    /// Show the logo above the tabs (a small badge if the screen is small).
+    pub show_logo: bool,
     pub show_status_bar: bool,
     /// How much to darken the screen behind popups, in percent (0 = off).
     pub backdrop_dim: u8,
@@ -312,6 +314,7 @@ impl Default for AppearanceConfig {
         Self {
             border_style: BorderStyle::Rounded,
             ascii_icons: false,
+            show_logo: true,
             show_status_bar: true,
             backdrop_dim: 40,
             flash_attention: true,

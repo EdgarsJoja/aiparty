@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 160 160" role="img" aria-label="aiparty">
+  <!-- No background: the dark outline keeps it readable on light and dark. -->
+  <g transform="translate(-4 -1) scale(1.4)" stroke="#1e1e2e" stroke-width="4" stroke-linejoin="round">
+    <rect x="18" y="50" width="84" height="62" rx="12" fill="#cba6f7"/>
+    <g transform="rotate(9 60 52)">
+      <path d="M60 12 82 54H38z" fill="#f9e2af"/>
+      <circle cx="60" cy="13" r="9" fill="#f38ba8"/>
+    </g>
+    <path d="M35 69 48 81 35 93" fill="none" stroke-width="8" stroke-linejoin="miter"/>
+    <path d="M59 90h23" stroke-width="8"/>
+  </g>
+</svg>

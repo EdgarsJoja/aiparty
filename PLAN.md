@@ -231,6 +231,7 @@ Terminal caveat: the app turns on the kitty keyboard protocol (`PushKeyboardEnha
   [appearance]
   border_style = "rounded"      # rounded | plain | thick | double
   ascii_icons = false
+  show_logo = true              # the header; a badge on screens under 60×24
   show_status_bar = true
 
   [messaging]

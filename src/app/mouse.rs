@@ -37,11 +37,23 @@ impl App {
             Some(_) => return,
             None => {}
         }
-        let layout = ui::main_layout(self.screen, self.cfg.appearance.show_status_bar);
+        let layout = ui::main_layout(self.screen, &self.cfg.appearance);
         if self.tab_drag.is_some()
             || (contains(layout.tabbar, x, y) && self.selection.as_ref().is_none_or(|s| !s.dragging))
         {
             return self.tabbar_mouse(ev, layout.tabbar);
+        }
+        // The header's line opens the tab it is about.
+        if let Some(h) = layout.header.filter(|h| down && contains(*h, x, y)) {
+            let headline = ui::headline::headline(self);
+            let mut line = ui::logo::headline_rect(h);
+            line.width = line.width.min(headline.line().width() as u16);
+            if ev.kind == MouseEventKind::Down(MouseButton::Left) && contains(line, x, y) {
+                if let Some((wi, ti)) = headline.target {
+                    self.goto_tab(wi, ti);
+                }
+            }
+            return;
         }
         self.pane_mouse(ev, layout.pane);
     }

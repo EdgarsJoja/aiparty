@@ -2,10 +2,10 @@
 source: src/ui/snapshot_tests.rs
 expression: screen(&app)
 ---
- ◆ api    1 ╭ Keyboard shortcuts ──────────────────────────────────────────────────────╮ web 1  1/2 
-╭ ✻ planner │ / pane                                                                   │───────────╮
-│           │                                                                          │           │
-│           │ Global                                                                   │           │
+     ▄▀    a╭ Keyboard shortcuts ──────────────────────────────────────────────────────╮            
+   ▄███▄   !│ / pane                                                                   │            
+    >_      │                                                                          │ web 1  1/2 
+╭ ✻ planner │ Global                                                                   │───────────╮
 │           │   Alt+J                     Split view: focus the next pane              │           │
 │           │   Alt+Z                     Split view: zoom this pane (toggle)          │           │
 │           │                                                                          │           │

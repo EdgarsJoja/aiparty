@@ -2,7 +2,9 @@
 source: src/ui/snapshot_tests.rs
 expression: screen(&app)
 ---
- ◆ api    1 ● planner   2 ⠋ coder ·api   3 ! coder ·web   4 ✕ shell                    ! web 1  1/2 
+     ▄▀    aiparty v0.1.0                                                                           
+   ▄███▄   ! coder waiting · +1 more · Alt+N                                                        
+    >_      ◆ api    1 ● planner   2 ⠋ coder ·api   3 ! coder ·web   4 ✕ shell         ! web 1  1/2 
 ╭ ✻ planner ─────────────────────────────────────────╭────────────────────────────────────────────╮╮
 │                                                    │ ! coder is waiting for input               ││
 │                                                    │   in workspace api                         ││
@@ -16,8 +18,6 @@ expression: screen(&app)
 │                                                    │   something happened                       ││
 │                                                    ╰────────────────────────────────────────────╯│
 │                                                                              +2 more · Alt+L log │
-│                                                                                                  │
-│                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │

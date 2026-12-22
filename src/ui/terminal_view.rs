@@ -117,22 +117,23 @@ fn welcome(f: &mut Frame, app: &App, area: Rect) {
     let t = &app.theme;
     let ws = app.ws();
     let (list, default) = app.welcome_choices();
-    let mut lines = vec![];
+    let mut title = vec![];
     if app.first_run {
-        lines.push(Line::from(Span::styled(
+        title.push(Line::from(Span::styled(
             "Welcome to aiparty",
             Style::new().fg(t.accent).bold(),
         )));
-        lines.push(Line::from(Span::styled(
+        title.push(Line::from(Span::styled(
             "Run AI agents and shells side by side, in tabs and workspaces.",
             Style::new().fg(t.muted),
         )));
     } else {
-        lines.push(Line::from(Span::styled(
+        title.push(Line::from(Span::styled(
             format!("No tabs in {}", ws.name),
             Style::new().fg(t.fg).bold(),
         )));
     }
+    let mut lines = vec![];
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
         Span::styled("Start one in ", Style::new().fg(t.fg)),
@@ -195,6 +196,14 @@ fn welcome(f: &mut Frame, app: &App, area: Rect) {
         key_row.push(Span::styled(format!(" {what}"), Style::new().fg(t.muted)));
     }
     lines.push(Line::from(key_row));
+
+    // The logo goes left of the title, if there is room for it.
+    let title_w = title.iter().map(|l| l.width()).max().unwrap_or(0) as u16;
+    let fits = area.width >= super::logo::COLUMN + title_w && area.height >= super::logo::HEIGHT + lines.len() as u16;
+    if fits && !app.cfg.appearance.ascii_icons {
+        title = super::logo::beside(t, title);
+    }
+    lines.splice(0..0, title);
 
     // Centre the block: as wide as its widest line, a third of the way down.
     let w = lines.iter().map(|l| l.width()).max().unwrap_or(0) as u16;

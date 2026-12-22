@@ -1,6 +1,8 @@
 //! Notifications: decides whether/where to notify, with cooldown and DND.
 
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use crate::config::NotificationConfig;
@@ -55,6 +57,52 @@ pub struct LogEntry {
     pub body: String,
     /// How it was delivered, or why it was held back (e.g. "do not disturb").
     pub via: String,
+}
+
+/// The logo shown by desktop notifications. Built in, so it is there however
+/// aiparty was installed.
+const ICON: &[u8] = include_bytes!("../assets/aiparty.png");
+
+/// Path of the logo on disk (notification services want a file), written on
+/// first use.
+fn icon_path() -> Option<&'static str> {
+    static PATH: OnceLock<Option<String>> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let dir = crate::config::state_dir()?;
+        match write_icon(&dir) {
+            Ok(p) => p.to_str().map(String::from),
+            Err(e) => {
+                tracing::warn!("cannot write the notification icon: {e}");
+                None
+            }
+        }
+    })
+    .as_deref()
+}
+
+/// Put the logo in `dir`, unless it is already there and up to date.
+fn write_icon(dir: &Path) -> std::io::Result<PathBuf> {
+    let path = dir.join("icon.png");
+    if std::fs::read(&path).is_ok_and(|old| old == ICON) {
+        return Ok(path);
+    }
+    crate::config::write_atomic(&path, ICON)?;
+    Ok(path)
+}
+
+fn show_desktop(title: &str, body: &str) {
+    let mut n = notify_rust::Notification::new();
+    n.appname("aiparty").summary(title).body(body);
+    if let Some(icon) = icon_path() {
+        // The picture. GNOME shows the app icon small and in grey, so the
+        // colours are only in this one.
+        n.image_path(icon);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        n.icon(icon);
+    }
+    if let Err(e) = n.show() {
+        tracing::warn!("desktop notification failed: {e}");
+    }
 }
 
 /// Which channels a notification should go to.
@@ -153,16 +201,7 @@ impl Notifier {
         }
         if d.desktop {
             let (title, body) = (r.title.to_string(), r.body.to_string());
-            std::thread::spawn(move || {
-                if let Err(e) = notify_rust::Notification::new()
-                    .appname("aiparty")
-                    .summary(&title)
-                    .body(&body)
-                    .show()
-                {
-                    tracing::warn!("desktop notification failed: {e}");
-                }
-            });
+            std::thread::spawn(move || show_desktop(&title, &body));
         }
         if d.bell {
             let clean = |s: &str| s.replace(['\x07', '\x1b', ';'], " ");
@@ -336,6 +375,18 @@ mod tests {
         assert_eq!(n.toasts.len(), TOAST_CAP);
         n.dismiss(0);
         assert_eq!(n.toasts.len(), TOAST_CAP - 1);
+    }
+
+    #[test]
+    fn icon_is_written_and_refreshed() {
+        let dir = std::env::temp_dir().join(format!("aiparty-icon-{}", std::process::id()));
+        let path = write_icon(&dir).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), ICON);
+        std::fs::write(&path, "old").unwrap();
+        write_icon(&dir).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), ICON);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

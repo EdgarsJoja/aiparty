@@ -1,8 +1,10 @@
 pub mod board;
 pub mod dialogs;
 pub mod dir_picker;
+pub mod headline;
 pub mod help;
 pub mod input;
+pub mod logo;
 pub mod manager;
 pub mod notifications;
 pub mod overview;
@@ -24,27 +26,42 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding};
 
 use crate::app::{App, Mode};
-use crate::config::BorderStyle;
+use crate::config::{AppearanceConfig, BorderStyle};
 use crate::pty::AgentStatus;
 use crate::theme::Theme;
 
 pub struct MainLayout {
+    /// The logo header; the tab bar is on its last row.
+    pub header: Option<Rect>,
     pub tabbar: Rect,
     pub pane: Rect,
     pub pane_inner: Rect,
     pub status: Option<Rect>,
 }
 
-pub fn main_layout(area: Rect, show_status: bool) -> MainLayout {
+/// The smallest screen that gets the logo header (smaller ones get a badge in
+/// the tab bar instead).
+const HEADER_MIN_W: u16 = 60;
+const HEADER_MIN_H: u16 = 24;
+
+pub fn main_layout(area: Rect, cfg: &AppearanceConfig) -> MainLayout {
+    let show_status = cfg.show_status_bar;
+    let has_header = cfg.show_logo && !cfg.ascii_icons && area.width >= HEADER_MIN_W && area.height >= HEADER_MIN_H;
     let rows = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(if has_header { logo::HEADER_HEIGHT } else { 1 }),
         Constraint::Min(3),
         Constraint::Length(if show_status { 1 } else { 0 }),
     ])
     .split(area);
     let pane = rows[1];
+    let mut tabbar = rows[0];
+    if has_header {
+        let left = logo::HEADER_LEFT;
+        tabbar = Rect::new(tabbar.x + left, tabbar.bottom() - 1, tabbar.width - left, 1);
+    }
     MainLayout {
-        tabbar: rows[0],
+        header: has_header.then_some(rows[0]),
+        tabbar,
         pane,
         pane_inner: Rect::new(
             pane.x + 1,
@@ -296,7 +313,10 @@ pub fn status_icon(app: &App, status: AgentStatus, attention: bool) -> (String, 
 pub fn render(f: &mut Frame, app: &App) {
     let area = f.area();
     f.render_widget(Block::new().style(Style::new().bg(app.theme.bg).fg(app.theme.fg)), area);
-    let layout = main_layout(area, app.cfg.appearance.show_status_bar);
+    let layout = main_layout(area, &app.cfg.appearance);
+    if let Some(h) = layout.header {
+        logo::header(f, app, h);
+    }
     tabbar::render(f, app, layout.tabbar);
     terminal_view::render_pane(f, app, layout.pane);
     for mode in &app.modes {
@@ -386,12 +406,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn logo_header_needs_room() {
+        let mut cfg = AppearanceConfig::default();
+        let screen = Rect::new(0, 0, 100, 30);
+        let l = main_layout(screen, &cfg);
+        assert_eq!(l.header, Some(Rect::new(0, 0, 100, logo::HEADER_HEIGHT)));
+        assert_eq!((l.tabbar.y, l.tabbar.right(), l.pane.y), (2, 100, 3));
+        assert!(main_layout(Rect::new(0, 0, 100, 20), &cfg).header.is_none());
+        assert!(main_layout(Rect::new(0, 0, 50, 30), &cfg).header.is_none());
+        cfg.show_logo = false;
+        assert_eq!(main_layout(screen, &cfg).pane.y, 1);
+    }
+
+    #[test]
     fn layout_reserves_borders() {
-        let l = main_layout(Rect::new(0, 0, 80, 24), true);
+        let mut cfg = AppearanceConfig {
+            show_logo: false,
+            ..AppearanceConfig::default()
+        };
+        let l = main_layout(Rect::new(0, 0, 80, 24), &cfg);
         assert_eq!(l.tabbar.height, 1);
         assert_eq!(l.pane_inner.width, 78);
         assert_eq!(l.pane_inner.height, 20);
-        let l = main_layout(Rect::new(0, 0, 80, 24), false);
+        cfg.show_status_bar = false;
+        let l = main_layout(Rect::new(0, 0, 80, 24), &cfg);
         assert_eq!(l.pane_inner.height, 21);
     }
 

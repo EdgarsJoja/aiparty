@@ -12,6 +12,8 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 
 const ROWS: u16 = 32;
 const COLS: u16 = 120;
+/// The screen row of the tab bar: the last one of the logo header.
+const TAB_ROW: u16 = 2;
 
 struct Harness {
     parser: Arc<Mutex<vt100::Parser>>,
@@ -309,6 +311,7 @@ fn tabs_workspaces_and_persistence() {
     h.send(b"\x1bm");
     h.wait_for("proj2", 3);
     h.send(ESC);
+    h.wait_gone("Preview", 3);
     h.quit();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -318,7 +321,7 @@ fn tab_bar_shows_working_time_and_other_workspaces() {
     let dir = temp_dir("tabbar");
     let h = Harness::start(&dir, &[]);
     h.wait_for(" default ", 5);
-    let top = |h: &Harness| h.screen().lines().next().unwrap_or_default().to_string();
+    let top = |h: &Harness| h.screen().lines().nth(TAB_ROW as usize).unwrap_or_default().to_string();
 
     // A tab that keeps working shows for how long (from 10 s on).
     h.text("while :; do echo tick; sleep 0.3; done\r");
@@ -553,7 +556,8 @@ fn agent_started_from_shell_is_detected() {
     // Start the agent by hand in the shell tab: it is recognised and briefed.
     h.text("./fakeagent\r");
     h.wait_for("shell → fake", 5);
-    h.wait_for("got: - aiparty tabs", 10);
+    // (A line near the end: the first ones may have scrolled away.)
+    h.wait_for("got: - aiparty messages", 10);
 
     // Messages to it now carry the header.
     h.send(ALT_RIGHT);
@@ -828,7 +832,12 @@ fn overview_shows_every_tab_and_opens_one() {
     h.send(RIGHT);
     h.send(ENTER);
     h.wait_gone("Overview", 3);
-    let title_row = h.screen().lines().nth(1).unwrap_or_default().to_string();
+    let title_row = h
+        .screen()
+        .lines()
+        .nth(TAB_ROW as usize + 1)
+        .unwrap_or_default()
+        .to_string();
     assert!(title_row.contains("second-tab"), "{}", h.screen());
     h.quit();
     let _ = std::fs::remove_dir_all(&dir);
@@ -1375,8 +1384,16 @@ idle_patterns = ['\(y/n\)']
     // Switch away so the agent is in the background.
     h.send(ALT_LEFT);
     h.wait_for("fake-agent is waiting for input", 8);
+    // The header says so.
+    h.wait_for("! fake-agent waiting", 5);
     // Alt+N jumps to it.
     h.send(b"\x1bn");
+    h.wait_for("Proceed with edit?", 3);
+    // So does a click on the header's line.
+    h.send(ALT_LEFT);
+    h.wait_gone("Proceed with edit?", 3);
+    h.send(&mouse(0, 14, 1, true));
+    h.send(&mouse(0, 14, 1, false));
     h.wait_for("Proceed with edit?", 3);
     h.quit();
     let _ = std::fs::remove_dir_all(&dir);
@@ -1856,7 +1873,7 @@ fn split_view_shows_tabs_side_by_side() {
     assert!(h.screen().contains(" 1 ❯ left-tab"), "{}", h.screen());
     // Each pane's terminal is half as wide.
     h.text("stty size\r");
-    h.wait_for("28 58", 5);
+    h.wait_for("26 58", 5);
 
     // Alt+J: the other pane gets the keys.
     h.send(b"\x1bj");
@@ -1955,7 +1972,7 @@ fn tab_bar_mouse_and_toast_counts() {
     let h = Harness::start(&dir, &[]);
     h.wait_for("charlie", 5);
     let x_of = |h: &Harness, name: &str| {
-        let bar = h.screen().lines().next().unwrap_or_default().to_string();
+        let bar = h.screen().lines().nth(TAB_ROW as usize).unwrap_or_default().to_string();
         bar.chars()
             .collect::<String>()
             .find(name)
@@ -1964,25 +1981,25 @@ fn tab_bar_mouse_and_toast_counts() {
     };
     // Click a tab: it becomes the active one.
     let x = x_of(&h, "charlie");
-    h.send(&mouse(0, x, 0, true));
-    h.send(&mouse(0, x, 0, false));
+    h.send(&mouse(0, x, TAB_ROW, true));
+    h.send(&mouse(0, x, TAB_ROW, false));
     h.wait_for("╭ ❯ charlie", 3);
     // Drag it to the front.
     let to = x_of(&h, "alpha");
-    h.send(&mouse(0, x, 0, true));
-    h.send(&mouse(32, to, 0, true));
-    h.send(&mouse(0, to, 0, false));
+    h.send(&mouse(0, x, TAB_ROW, true));
+    h.send(&mouse(32, to, TAB_ROW, true));
+    h.send(&mouse(0, to, TAB_ROW, false));
     std::thread::sleep(Duration::from_millis(200));
-    let bar = h.screen().lines().next().unwrap_or_default().to_string();
+    let bar = h.screen().lines().nth(TAB_ROW as usize).unwrap_or_default().to_string();
     let (c, a) = (bar.find("charlie").unwrap(), bar.find("alpha").unwrap());
     assert!(c < a, "charlie moved first: {bar}");
     // Keyboard reordering still works: Alt+Shift+→ moves it back.
     h.send(b"\x1b[1;4C");
-    let bar = h.screen().lines().next().unwrap_or_default().to_string();
+    let bar = h.screen().lines().nth(TAB_ROW as usize).unwrap_or_default().to_string();
     assert!(bar.find("alpha").unwrap() < bar.find("charlie").unwrap(), "{bar}");
     // Middle-click closes (after confirming: the shell runs).
     let x = x_of(&h, "bravo");
-    h.send(&mouse(1, x, 0, true));
+    h.send(&mouse(1, x, TAB_ROW, true));
     h.wait_for("Close 'bravo'?", 3);
     h.text("y");
     h.wait_gone("bravo", 3);

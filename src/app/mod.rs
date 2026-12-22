@@ -134,6 +134,8 @@ pub struct App {
     pub copy: Option<CopyState>,
     /// When a tab you weren't looking at started needing you (frame flash).
     pub flash_since: Option<Instant>,
+    /// The header's line as last seen by a tick, to redraw when it changes.
+    headline: String,
     /// The title last given to the outer terminal.
     term_title: String,
     /// A tab being dragged along the tab bar with the mouse (its index).
@@ -194,6 +196,7 @@ impl App {
             selection: None,
             copy: None,
             flash_since: None,
+            headline: String::new(),
             term_title: String::new(),
             tab_drag: None,
             first_run: false,
@@ -309,6 +312,7 @@ impl App {
             selection: None,
             copy: None,
             flash_since: None,
+            headline: String::new(),
             term_title: String::new(),
             tab_drag: None,
             first_run: false,
@@ -372,14 +376,14 @@ impl App {
     }
 
     fn compute_pane(&mut self) {
-        let l = ui::main_layout(self.screen, self.cfg.appearance.show_status_bar);
+        let l = ui::main_layout(self.screen, &self.cfg.appearance);
         self.pane = (l.pane_inner.height.max(1), l.pane_inner.width.max(1));
     }
 
     /// Give every tab's terminal the size it is shown at: its pane in a split
     /// view, the whole pane otherwise.
     fn resize_all(&mut self) {
-        let pane = ui::main_layout(self.screen, self.cfg.appearance.show_status_bar).pane;
+        let pane = ui::main_layout(self.screen, &self.cfg.appearance).pane;
         for ws in &self.workspaces {
             let rects = ui::pane_rects(ws, pane);
             for (ti, tab) in ws.tabs.iter().enumerate() {
@@ -986,6 +990,7 @@ impl App {
         tab.status = AgentStatus::Exited(code);
         tab.working_since = None;
         if code != 0 {
+            tab.last_event = Some((NotifyKind::Crashed, Instant::now()));
             if !visible {
                 tab.attention = true;
             }
@@ -1083,6 +1088,10 @@ impl App {
                     kind = Some((NotifyKind::NeedsInput, format!("{} needs attention", tab.title)));
                 }
                 if let Some((k, title)) = kind {
+                    // A bell while it waits already doesn't restart the wait.
+                    if new != old || new != AgentStatus::NeedsInput {
+                        tab.last_event = Some((k, now));
+                    }
                     if !visible {
                         tab.attention = true;
                         changed = true;
@@ -1130,6 +1139,14 @@ impl App {
         self.check_waiters(now);
         if self.notifier.expire() {
             changed = true;
+        }
+        // The times in the header go on while nothing else changes.
+        if ui::main_layout(self.screen, &self.cfg.appearance).header.is_some() {
+            let text = ui::headline::headline(self).text();
+            if text != self.headline {
+                self.headline = text;
+                changed = true;
+            }
         }
         if changed || any_working {
             self.dirty = true;
@@ -1559,43 +1576,56 @@ impl App {
         }
     }
 
-    fn jump_to_attention(&mut self) {
-        // The newest toast about a tab that still needs you goes first.
-        let toast = self.notifier.toasts.iter().rposition(|t| {
-            t.tab.and_then(|id| self.locate(id)).is_some_and(|(wi, ti)| {
-                let tab = &self.workspaces[wi].tabs[ti];
-                !self.is_visible(wi, ti) && (tab.attention || tab.status == AgentStatus::NeedsInput)
-            })
-        });
-        if let Some(i) = toast {
-            self.open_toast(i);
-            return;
+    /// The newest toast about a tab that still needs you.
+    fn attention_toast(&self) -> Option<(usize, (usize, usize))> {
+        self.notifier.toasts.iter().enumerate().rev().find_map(|(i, t)| {
+            let (wi, ti) = self.locate(t.tab?)?;
+            (!self.is_visible(wi, ti) && self.workspaces[wi].tabs[ti].needs_you()).then_some((i, (wi, ti)))
+        })
+    }
+
+    /// How many tabs need you, other than the current one.
+    pub fn attention_count(&self) -> usize {
+        let all = self.workspaces.iter().flat_map(|w| &w.tabs).filter(|t| t.needs_you());
+        all.count() - self.ws().active().is_some_and(Tab::needs_you) as usize
+    }
+
+    /// The tab Alt+N opens (workspace, tab): the one the newest toast is
+    /// about, else the next blocked one, else the next that needs you at all.
+    pub fn next_attention(&self) -> Option<(usize, usize)> {
+        if let Some((_, at)) = self.attention_toast() {
+            return Some(at);
         }
-        let mut order = vec![];
         let n = self.workspaces.len();
-        for k in 0..n {
-            let wi = (self.active_ws + k) % n;
-            let tabs = self.workspaces[wi].tabs.len();
-            for ti in 0..tabs {
-                order.push((wi, ti));
-            }
+        let mut order: Vec<(usize, usize)> = (0..n)
+            .map(|k| (self.active_ws + k) % n)
+            .flat_map(|wi| (0..self.workspaces[wi].tabs.len()).map(move |ti| (wi, ti)))
+            .collect();
+        // Start after the current tab, and leave it out.
+        let cur = self.ws().active_tab;
+        if cur < order.len() {
+            order.rotate_left(cur + 1);
+            order.pop();
         }
-        // Start after the current tab.
-        let cur = order
+        let tab = |&(w, t): &(usize, usize)| &self.workspaces[w].tabs[t];
+        // From a blocked tab take them in turn, so that pressing Alt+N again
+        // and again gets to every tab, not only to the blocked ones.
+        let in_turn = self.ws().active().is_some_and(Tab::is_blocked);
+        order
             .iter()
-            .position(|&(w, t)| w == self.active_ws && t == self.ws().active_tab)
-            .unwrap_or(0);
-        let shift = (cur + 1).min(order.len());
-        order.rotate_left(shift);
-        let found = order.into_iter().find(|&(w, t)| {
-            let tab = &self.workspaces[w].tabs[t];
-            tab.attention || tab.status == AgentStatus::NeedsInput
-        });
-        match found {
-            Some((w, t)) => self.goto_tab(w, t),
-            None => self
-                .notifier
-                .toast("Nothing needs input", "all agents are quiet", Level::Info),
+            .find(|at| !in_turn && tab(at).is_blocked())
+            .or_else(|| order.iter().find(|at| tab(at).needs_you()))
+            .copied()
+    }
+
+    fn jump_to_attention(&mut self) {
+        if let Some((i, _)) = self.attention_toast() {
+            self.open_toast(i);
+        } else if let Some((w, t)) = self.next_attention() {
+            self.goto_tab(w, t);
+        } else if !self.ws().active().is_some_and(Tab::needs_you) {
+            self.notifier
+                .toast("Nothing needs input", "all agents are quiet", Level::Info);
         }
     }
 
