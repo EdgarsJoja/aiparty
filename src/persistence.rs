@@ -5,8 +5,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::collab::TaskList;
 use crate::model::Workspace;
 use crate::pty::AgentStatus;
+use crate::worktree::Worktree;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct SavedState {
@@ -26,6 +28,9 @@ pub struct SavedWorkspace {
     pub notes: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<bool>,
+    /// The task board; tabs are given by position.
+    #[serde(default, skip_serializing_if = "TaskList::is_empty")]
+    pub tasks: TaskList,
     /// Split view: indices of the tabs shown side by side.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panes: Vec<usize>,
@@ -43,6 +48,11 @@ pub struct SavedTab {
     /// The tab was stopped (workspace stop) and must not start on its own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub role: String,
+    /// The git worktree made for the tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<Worktree>,
 }
 
 pub fn state_path() -> Option<PathBuf> {
@@ -61,6 +71,10 @@ pub fn snapshot(workspaces: &[Workspace], active: usize) -> SavedState {
                 created_at: w.created_at,
                 notes: w.notes.clone(),
                 approval: w.approval,
+                tasks: w
+                    .tasks
+                    .clone()
+                    .map_tabs(|id| w.tabs.iter().position(|t| t.id == id).map(|i| i as u64)),
                 panes: w
                     .panes
                     .iter()
@@ -76,6 +90,8 @@ pub fn snapshot(workspaces: &[Workspace], active: usize) -> SavedState {
                         profile: t.profile.clone(),
                         cwd: t.cwd.clone(),
                         stopped: t.status == AgentStatus::Stopped,
+                        role: t.role.clone(),
+                        worktree: t.worktree.clone(),
                     })
                     .collect(),
             })
@@ -120,6 +136,12 @@ mod tests {
         w.active_tab = 1;
         w.notes.insert("spec".into(), "use v2\napi".into());
         w.approval = Some(true);
+        w.tabs[0].role = "reviews".into();
+        let who = |tab| crate::collab::Who {
+            tab: Some(tab),
+            name: "x".into(),
+        };
+        w.tasks.add("a", "", vec![], Some(who(2)), who(1)).unwrap();
         let s = snapshot(&[w], 0);
         let json = serde_json::to_string(&s).unwrap();
         let back: SavedState = serde_json::from_str(&json).unwrap();
@@ -128,6 +150,10 @@ mod tests {
         assert_eq!(back.workspaces[0].active_tab, 1);
         assert_eq!(back.workspaces[0].notes["spec"], "use v2\napi");
         assert_eq!(back.workspaces[0].approval, Some(true));
+        assert_eq!(back.workspaces[0].tabs[0].role, "reviews");
+        // Tab ids become positions.
+        assert_eq!(back.workspaces[0].tasks.tasks[0].owner, Some(who(1)));
+        assert_eq!(back.workspaces[0].tasks.tasks[0].by, who(0));
         assert!(!back.workspaces[0].tabs[0].stopped && back.workspaces[0].tabs[1].stopped);
         assert!(!json.contains("\"stopped\":false"));
         // older state files without notes/approval still load

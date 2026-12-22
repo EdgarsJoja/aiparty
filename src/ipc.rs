@@ -59,6 +59,70 @@ pub enum Op {
         tab: String,
         timeout_s: u64,
     },
+    /// Send a question; answered once the other tab replies.
+    Ask {
+        tab: String,
+        body: String,
+        timeout_s: u64,
+    },
+    Reply {
+        id: u64,
+        body: String,
+    },
+    Task {
+        task: TaskOp,
+    },
+    /// `cwd`: what relative paths are relative to (None = the tab's folder).
+    Claim {
+        paths: Vec<String>,
+        reason: String,
+        cwd: Option<PathBuf>,
+    },
+    /// No paths = all of the tab's claims.
+    Unclaim {
+        paths: Vec<String>,
+        cwd: Option<PathBuf>,
+    },
+    Claims,
+    Diff {
+        tab: String,
+        stat: bool,
+    },
+    /// Show or set the caller's role.
+    Role {
+        set: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskOp {
+    Add {
+        title: String,
+        details: String,
+        after: Vec<u64>,
+        to: Option<String>,
+    },
+    List {
+        all: bool,
+    },
+    Show {
+        id: u64,
+    },
+    Claim {
+        id: Option<u64>,
+    },
+    Done {
+        id: u64,
+        result: String,
+    },
+    Release {
+        id: u64,
+    },
+    Rm {
+        id: u64,
+    },
+    Clear,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -124,12 +188,18 @@ pub fn start(tx: Sender<AppEvent>) -> std::io::Result<PathBuf> {
 fn serve(stream: UnixStream, tx: Sender<AppEvent>) -> std::io::Result<()> {
     let mut line = String::new();
     BufReader::new((&stream).take(MAX_REQUEST)).read_line(&mut line)?;
+    // The tab whose `aiparty ask` this is.
+    let mut asker = None;
     let response = match serde_json::from_str::<Request>(&line) {
         Ok(req) => {
             let timeout = match &req.op {
-                Op::Wait { timeout_s, .. } => Duration::from_secs(timeout_s + 5),
+                Op::Wait { timeout_s, .. } | Op::Ask { timeout_s, .. } => {
+                    Duration::from_secs(timeout_s.saturating_add(5))
+                }
+                Op::Diff { .. } => Duration::from_secs(120),
                 _ => Duration::from_secs(15),
             };
+            asker = matches!(req.op, Op::Ask { .. }).then_some(req.caller_tab);
             let (rtx, rrx) = channel();
             if tx.send(AppEvent::Ipc(req, rtx)).is_err() {
                 Response::err("aiparty is shutting down")
@@ -142,7 +212,13 @@ fn serve(stream: UnixStream, tx: Sender<AppEvent>) -> std::io::Result<()> {
     };
     let mut out = serde_json::to_string(&response).map_err(std::io::Error::other)?;
     out.push('\n');
-    (&stream).write_all(out.as_bytes())
+    let sent = (&stream).write_all(out.as_bytes());
+    // The asking command was killed (agents limit how long commands run):
+    // the answer must still get there.
+    if let (Err(_), Some(tab), true) = (&sent, asker, response.ok) {
+        let _ = tx.send(AppEvent::AnswerLost(tab, response.text));
+    }
+    sent
 }
 
 pub fn cleanup(path: &Path) {

@@ -4,9 +4,8 @@ expression: screen(&app)
 ---
      ▄▀    aiparty v0.1.0                                                                           
    ▄███▄   ! coder waiting · +1 more · Alt+N                                                        
-    >_      ◆ api    1 ● planner   2 ⠋ coder ·api   3 ! coder ·web   4 ✕ shell         ! web 1  1/2 
-╭ ✻ planner ──────╭ New tab ─────────────────────────────────────────────────────╮─────────────────╮
-│                 │ Agent profile                                                │                 │
+    >_      ◆ api ╭ New tab ─────────────────────────────────────────────────────╮     ! web 1  1/2 
+╭ ✻ planner ──────│ Agent profile                                                │─────────────────╮
 │                 │ ▌ type to filter…                                            │                 │
 │                 │ ▌  ❯ shell    /bin/sh                                        │                 │
 │                 │    ✻ claude   claude                                         │                 │
@@ -19,10 +18,11 @@ expression: screen(&app)
 │                 │ Working directory                                            │                 │
 │                 │   /srv/project                                               │                 │
 │                 │    Browse…   choose the folder interactively (Ctrl+O)        │                 │
+│                 │   New branch own git worktree on this branch                 │                 │
+│                 │   Role       what the tab is for (optional)                  │                 │
 │                 │                                                              │                 │
 │                 │ type to filter  ↑↓ choose  Enter open  Tab folder …          │                 │
 │                 ╰──────────────────────────────────────────────────────────────╯                 │
-│                                                                                                  │
 │                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
  NEW TAB               type to filter  ↑↓ choose  Enter open  Tab folder  Ctrl+O browse  Esc cancel

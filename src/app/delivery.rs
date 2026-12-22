@@ -4,12 +4,36 @@
 
 use super::*;
 
+/// A message to queue.
+pub(super) struct NewMessage {
+    /// None = the user.
+    pub from: Option<TabId>,
+    pub to: TabId,
+    pub body: String,
+    pub enter: bool,
+    pub immediate: bool,
+    pub kind: MsgKind,
+}
+
+impl NewMessage {
+    pub fn new(from: Option<TabId>, to: TabId, body: String) -> NewMessage {
+        NewMessage {
+            from,
+            to,
+            body,
+            enter: true,
+            immediate: false,
+            kind: MsgKind::Plain,
+        }
+    }
+}
+
 impl App {
     pub(super) fn tab_label(t: &Tab) -> String {
         format!("tab \"{}\" ({}, {})", t.title, t.effective_profile(), tildify(&t.cwd))
     }
 
-    /// Queue a message from `from` (None = the user) to tab `to` in workspace `wi`.
+    /// Queue a plain message from `from` (None = the user) to tab `to` in workspace `wi`.
     pub fn enqueue_message(
         &mut self,
         wi: usize,
@@ -19,6 +43,24 @@ impl App {
         enter: bool,
         immediate: bool,
     ) -> MsgState {
+        let msg = NewMessage {
+            enter,
+            immediate,
+            ..NewMessage::new(from, to, body)
+        };
+        self.enqueue(wi, msg).1
+    }
+
+    /// Queue a message. Returns its id and state.
+    pub(super) fn enqueue(&mut self, wi: usize, new: NewMessage) -> (u64, MsgState) {
+        let NewMessage {
+            from,
+            to,
+            body,
+            enter,
+            immediate,
+            kind,
+        } = new;
         let ws = &self.workspaces[wi];
         let to_label = ws
             .tabs
@@ -50,6 +92,7 @@ impl App {
             created: crate::model::now_unix(),
             state: state.clone(),
             raw: false,
+            kind,
             warned: false,
         };
         let ws = &mut self.workspaces[wi];
@@ -65,7 +108,7 @@ impl App {
             );
         }
         self.dirty = true;
-        state
+        (self.next_msg_id, state)
     }
 
     pub fn set_message_state(&mut self, wi: usize, id: u64, from: &[MsgState], to: MsgState) -> bool {
@@ -128,17 +171,22 @@ impl App {
         let changed = !found.is_empty();
         for (wi, tab, b) in found {
             tracing::info!("tab {tab}: bridge request [{}]", b.head);
-            let is_send = matches!(b.op, Op::Send { .. });
+            let is_send = matches!(b.op, Op::Send { .. } | Op::Reply { .. });
+            let is_ask = matches!(b.op, Op::Ask { .. });
             let (dummy, _) = std::sync::mpsc::channel();
-            let r = self
-                .handle_ipc(
-                    ipc::Request {
-                        caller_tab: tab,
-                        op: b.op,
-                    },
-                    &dummy,
-                )
-                .unwrap_or_else(|| Response::err("not supported here"));
+            let request = ipc::Request {
+                caller_tab: tab,
+                op: b.op,
+            };
+            let r = match self.handle_ipc(request, &dummy) {
+                Some(r) => r,
+                None if is_ask => {
+                    // No command waits for the answer; it comes as a message.
+                    self.forget_asker();
+                    continue;
+                }
+                None => Response::err("not supported here"),
+            };
             let body = match (r.ok, is_send) {
                 (true, true) => continue,
                 (true, false) => format!("[aiparty] Result of \"{}\":\n{}", b.head, r.text),
@@ -172,6 +220,7 @@ impl App {
             created: crate::model::now_unix(),
             state: MsgState::Queued,
             raw: true,
+            kind: Default::default(),
             warned: false,
         });
         messaging::trim_messages(&mut ws.messages);
@@ -220,7 +269,7 @@ impl App {
                     let wants = p.briefing_mode() != BriefingMode::None;
                     if brief && wants && tab.briefed_pid != Some(pid) {
                         tab.briefed_pid = Some(pid);
-                        let text = briefing_for(p, &ws_name, &tab.title, &tab.bridge_key);
+                        let text = briefing_for(p, &ws_name, tab);
                         tab.briefing_pending = Some(format!("{text}{}", messaging::FIRST_MESSAGE_SUFFIX));
                     }
                 }
@@ -301,6 +350,17 @@ impl App {
         let mut delivered: Vec<(String, String)> = vec![];
         // (workspace, sender, target title, reason)
         let mut failed: Vec<(usize, Option<TabId>, String, String)> = vec![];
+        // Tabs whose late answers can't be typed in.
+        let mut on_board: Vec<String> = vec![];
+        // Whoever waits for the answer to these hears of a failure that way.
+        let waited: HashSet<u64> = self
+            .workspaces
+            .iter()
+            .flat_map(|w| &w.messages)
+            .map(|m| m.id)
+            .filter(|id| self.is_waited_for(*id))
+            .collect();
+        let sender = |m: &Message| m.from.filter(|_| !waited.contains(&m.id));
         let mut stuck: Vec<(String, String, String)> = vec![];
         let mut changed = false;
 
@@ -363,7 +423,7 @@ impl App {
                         delivered.push((m.reply_to.clone().unwrap_or_else(|| "you".into()), m.to_label.clone()));
                     }
                     Some(Err(e)) => {
-                        failed.push((wi, m.from, m.to_label.clone(), e.clone()));
+                        failed.push((wi, sender(m), m.to_label.clone(), e.clone()));
                         m.state = MsgState::Failed(e);
                     }
                     None => continue,
@@ -382,16 +442,24 @@ impl App {
                 }
                 let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == m.to) else {
                     let e = "the tab was closed".to_string();
-                    failed.push((wi, m.from, m.to_label.clone(), e.clone()));
+                    failed.push((wi, sender(m), m.to_label.clone(), e.clone()));
                     m.state = MsgState::Failed(e);
                     changed = true;
                     continue;
                 };
+                let (header, bridge) = headers.get(tab.effective_profile()).copied().unwrap_or((true, false));
+                if matches!(m.kind, MsgKind::Answer(_)) && !headers.get(tab.effective_profile()).is_some_and(|h| h.0) {
+                    // A shell would run it.
+                    m.state = MsgState::Delivered;
+                    on_board.push(m.to_label.clone());
+                    changed = true;
+                    continue;
+                }
                 let draft = tab.draft > 0;
                 let ready = messaging::ready_to_deliver(tab.status, tab.last_input, tab.last_delivery, draft, now);
                 if ready == Readiness::Dead || tab.session.is_none() {
                     let e = "the tab's process has exited".to_string();
-                    failed.push((wi, m.from, m.to_label.clone(), e.clone()));
+                    failed.push((wi, sender(m), m.to_label.clone(), e.clone()));
                     m.state = MsgState::Failed(e);
                     changed = true;
                     continue;
@@ -407,7 +475,6 @@ impl App {
                     continue;
                 }
                 if ready == Readiness::Ready || m.immediate {
-                    let (header, bridge) = headers.get(tab.effective_profile()).copied().unwrap_or((true, false));
                     paste(
                         tab,
                         &messaging::format_delivery(header, bridge, m),
@@ -438,6 +505,9 @@ impl App {
                     .toast("Message delivered", &format!("{from} → {to}"), Level::Success);
             }
         }
+        for tab in on_board {
+            self.answer_on_board(&tab);
+        }
         for (from, to, why) in stuck {
             self.notifier.toast(
                 "Message still waiting",
@@ -454,8 +524,12 @@ impl App {
                 &format!("{} → {to}: {why}", who.as_deref().unwrap_or("you")),
                 Level::Error,
             );
-            // Tell the sending agent, so it doesn't wait for an answer.
-            if let (Some(id), Some(_)) = (from, who) {
+            // Tell the sending agent, so it doesn't wait for an answer (a shell
+            // would run the text; there the toast has to do).
+            let agent = from
+                .and_then(|id| self.workspaces[wi].tabs.iter().find(|t| t.id == id))
+                .is_some_and(|t| self.runs_agent(t));
+            if let (Some(id), true) = (from, agent) {
                 self.enqueue_result(
                     wi,
                     id,

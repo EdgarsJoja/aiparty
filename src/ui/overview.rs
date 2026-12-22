@@ -10,7 +10,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
-use super::dialogs::{ComposeState, ConfirmAction, ConfirmState};
+use super::dialogs::ComposeState;
 use super::input::{TextInput, tildify};
 use crate::action::Action;
 use crate::app::{App, Mode, ModeResult};
@@ -441,17 +441,10 @@ pub fn handle_key(app: &mut App, s: &mut OverviewState, key: KeyEvent) -> ModeRe
         }
         KeyCode::Char('d') | KeyCode::Delete => {
             if let Some(it) = current {
-                let tab = &app.workspaces[it.wi].tabs[it.ti];
-                let id = tab.id;
-                if tab.is_running() && app.cfg.general.confirm_close_running {
-                    let msg = format!("Close '{}'? The running process will be killed.", tab.title);
-                    return ModeResult::Push(Mode::Confirm(ConfirmState::new(
-                        "Close tab",
-                        msg,
-                        ConfirmAction::CloseTab(id),
-                    )));
+                let id = it.id(app);
+                if let Some(dialog) = app.close_or_ask(id) {
+                    return ModeResult::Push(dialog);
                 }
-                app.close_tab(id);
             }
         }
         _ => {}

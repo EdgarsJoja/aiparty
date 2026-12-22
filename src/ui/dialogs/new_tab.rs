@@ -6,7 +6,11 @@ pub struct NewTabState {
     pub filter: TextInput,
     pub cwd: TextInput,
     pub selected: usize,
-    /// 0 = profile list (typing filters), 1 = cwd field, 2 = browse button
+    /// Branch of a new git worktree for the tab (empty = none).
+    pub branch: TextInput,
+    pub role: TextInput,
+    /// 0 = profile list (typing filters), 1 = cwd field, 2 = browse button,
+    /// 3 = worktree branch, 4 = role
     pub focus: usize,
     pub error: Option<String>,
 }
@@ -16,6 +20,8 @@ impl NewTabState {
         NewTabState {
             filter: TextInput::default(),
             cwd: TextInput::new(tildify(cwd)),
+            branch: TextInput::default(),
+            role: TextInput::default(),
             selected: 0,
             focus: 0,
             error: None,
@@ -26,6 +32,8 @@ impl NewTabState {
         match self.focus {
             0 => Some(&mut self.filter),
             1 => Some(&mut self.cwd),
+            3 => Some(&mut self.branch),
+            4 => Some(&mut self.role),
             _ => None,
         }
     }
@@ -36,6 +44,8 @@ impl NewTabState {
         self.focus = 0;
     }
 }
+
+const FIELDS: usize = 5;
 
 fn profile_matches(app: &App, filter: &str) -> Vec<(usize, Vec<usize>)> {
     fuzzy::rank(filter, app.cfg.profiles.iter().map(|p| p.name.as_str()))
@@ -51,8 +61,8 @@ pub fn handle_new_tab(app: &mut App, s: &mut NewTabState, key: KeyEvent) -> Mode
         KeyCode::Up if s.focus == 0 => s.selected = s.selected.saturating_sub(1),
         KeyCode::Down if s.focus == 0 => s.selected = (s.selected + 1).min(matches.len().saturating_sub(1)),
         KeyCode::Up => s.focus -= 1,
-        KeyCode::Down => s.focus = (s.focus + 1).min(2),
-        KeyCode::BackTab => s.focus = (s.focus + 2) % 3,
+        KeyCode::Down => s.focus = (s.focus + 1).min(FIELDS - 1),
+        KeyCode::BackTab => s.focus = (s.focus + FIELDS - 1) % FIELDS,
         KeyCode::Tab => {
             if s.focus == 1 {
                 if let Some(c) = complete_dir(&s.cwd.value) {
@@ -60,7 +70,7 @@ pub fn handle_new_tab(app: &mut App, s: &mut NewTabState, key: KeyEvent) -> Mode
                     return ModeResult::Keep;
                 }
             }
-            s.focus = (s.focus + 1) % 3;
+            s.focus = (s.focus + 1) % FIELDS;
         }
         KeyCode::Enter | KeyCode::Char(' ') if s.focus == 2 => return open_picker(&s.cwd.value),
         KeyCode::Enter => {
@@ -78,7 +88,19 @@ pub fn handle_new_tab(app: &mut App, s: &mut NewTabState, key: KeyEvent) -> Mode
             };
             let profile = app.cfg.profiles[*pi].name.clone();
             let ws = app.active_ws;
-            let idx = app.spawn_tab(ws, &profile, cwd);
+            let branch = s.branch.value.trim();
+            if !branch.is_empty() {
+                let request = NewWorktreeTab {
+                    workspace: app.ws().name.clone(),
+                    profile,
+                    role: s.role.value.clone(),
+                    branch: branch.to_string(),
+                    shown: app.ws().active().map(|t| t.id),
+                };
+                app.open_in_worktree(request, cwd);
+                return ModeResult::Close;
+            }
+            let idx = app.spawn_tab_as(ws, &profile, cwd, &s.role.value);
             app.goto_tab(ws, idx);
             return ModeResult::Close;
         }
@@ -100,12 +122,23 @@ pub fn handle_new_tab(app: &mut App, s: &mut NewTabState, key: KeyEvent) -> Mode
 pub fn render_new_tab(f: &mut Frame, app: &App, s: &NewTabState) {
     let t = &app.theme;
     let n = app.cfg.profiles.len() as u16;
-    let area = crate::ui::centered(crate::ui::overlay_screen(app, f.area()), 64, (n + 12).min(26));
+    let area = crate::ui::centered(crate::ui::overlay_screen(app, f.area()), 64, (n + 14).min(28));
     let inner = crate::ui::dialog_frame(f, app, area, "New tab", true);
-    let [filter_area, list_area, cwd_area, browse_area, err_area, footer] = Layout::vertical([
+    let [
+        filter_area,
+        list_area,
+        cwd_area,
+        browse_area,
+        branch_area,
+        role_area,
+        err_area,
+        footer,
+    ] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(2),
         Constraint::Length(3),
+        Constraint::Length(1),
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -141,6 +174,10 @@ pub fn render_new_tab(f: &mut Frame, app: &App, s: &NewTabState) {
         "",
     );
     browse_button(f, app, browse_area, s.focus == 2);
+    let (focus, hint) = (s.focus == 3, "own git worktree on this branch");
+    inline_field(f, app, branch_area, "New branch", &s.branch, focus, hint);
+    let hint = "what the tab is for (optional)";
+    inline_field(f, app, role_area, "Role", &s.role, s.focus == 4, hint);
     error_line(f, app, err_area, &s.error);
     crate::ui::footer(f, t, footer, &new_tab_hints(s));
 }
@@ -163,6 +200,7 @@ pub fn new_tab_hints(s: &NewTabState) -> Vec<crate::ui::Hint> {
             ("Ctrl+O", "browse"),
             ("Esc", "cancel"),
         ]),
+        3 | 4 => h(&[("Enter", "open"), ("Tab", "next"), ("↑↓", "field"), ("Esc", "cancel")]),
         _ => h(&[("Enter", "browse"), ("Tab", "next"), ("↑", "field"), ("Esc", "cancel")]),
     }
 }

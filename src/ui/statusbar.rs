@@ -161,6 +161,8 @@ fn mode_name(m: &Mode) -> &'static str {
         Mode::Notifications(_) => "NOTIFICATIONS",
         Mode::Overview(_) => "OVERVIEW",
         Mode::Board(_) => "MESSAGES",
+        Mode::Tasks(_) => "TASKS",
+        Mode::CloseWorktree(_) => "CLOSE",
         Mode::Compose(_) => "SEND",
         Mode::NewTab(_) => "NEW TAB",
         Mode::ChangeAgent(_) => "AGENT",

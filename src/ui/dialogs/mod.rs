@@ -11,11 +11,12 @@ use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
 
 use super::dir_picker::DirPickerState;
 use super::input::{TextInput, complete_dir, expand_tilde, tildify};
-use crate::app::{App, Mode, ModeResult};
+use crate::app::{App, Mode, ModeResult, NewWorktreeTab};
 use crate::config::{AgentProfile, BriefingMode};
 use crate::event::TabId;
 use crate::fuzzy;
 
+mod close_worktree;
 mod compose;
 mod confirm;
 mod new_tab;
@@ -23,6 +24,7 @@ mod profile_editor;
 mod rename;
 mod workspace_form;
 
+pub use close_worktree::*;
 pub use compose::*;
 pub use confirm::*;
 pub use new_tab::*;
@@ -56,6 +58,15 @@ fn field(f: &mut Frame, app: &App, area: Rect, name: &str, input: &TextInput, fo
         focused,
         placeholder,
     );
+}
+
+/// A labelled input field on one row.
+fn inline_field(f: &mut Frame, app: &App, area: Rect, name: &str, input: &TextInput, focused: bool, hint: &str) {
+    const LABEL: u16 = 13;
+    let marker = Span::styled(if focused { "▌ " } else { "  " }, Style::new().fg(app.theme.accent));
+    f.render_widget(Line::from(vec![marker, label(app, name, focused)]), area);
+    let row = Rect::new(area.x + LABEL, area.y, area.width.saturating_sub(LABEL), area.height);
+    input.render(f, row, &app.theme, focused, hint);
 }
 
 fn error_line(f: &mut Frame, app: &App, area: Rect, err: &Option<String>) {

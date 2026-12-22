@@ -11,6 +11,8 @@ pub enum ConfirmAction {
     Quit,
     /// Restart a tab with the profile at this index.
     ChangeAgent(TabId, usize),
+    /// Close a tab and delete its git worktree and branch.
+    DeleteWorktree(TabId),
 }
 
 pub struct ConfirmState {

@@ -1,0 +1,24 @@
+---
+source: src/ui/snapshot_tests.rs
+expression: screen(&app)
+---
+ >_ ╭ Task board · api ──────────────────────────────────────────────────────────────────────────────────╮1/2 
+╭ ✻ │ ╭ Tasks (2 open) ────────────────────────────────────╮╭ Task ────────────────────────────────────╮ │───╮
+│   │ │▌● #2 write the migration  taken by coder           ││#2 [taken by coder] write the migration   │ │   │
+│   │ │ ◌ #3 review it  for planner, waits for #2          ││added by planner                          │ │   │
+│   │ │ ✓ #1 agree on the schema  done by planner          ││after #1                                  │ │   │
+│   │ │                                                    ││                                          │ │   │
+│   │ │                                                    ││Keep old rows.                            │ │   │
+│   │ │                                                    ││                                          │ │   │
+│   │ │                                                    ││                                          │ │   │
+│   │ │                                                    ││                                          │ │   │
+│   │ │                                                    │╰──────────────────────────────────────────╯ │   │
+│   │ │                                                    │╭ Claimed files (1) ───────────────────────╮ │   │
+│   │ │                                                    ││ coder: /srv/project/migrations  new colum│ │   │
+│   │ │                                                    ││                                          │ │   │
+│   │ │                                                    ││                                          │ │   │
+│   │ │                                                    ││                                          │ │   │
+│   │ ╰────────────────────────────────────────────────────╯╰──────────────────────────────────────────╯ │   │
+│   │ ↑↓ select  n new task  x mark done  u free it  d delete  Esc close                                 │   │
+╰───╰────────────────────────────────────────────────────────────────────────────────────────────────────╯───╯
+ TASKS                                     ↑↓ select  n new task  x mark done  u free it  d delete  Esc close

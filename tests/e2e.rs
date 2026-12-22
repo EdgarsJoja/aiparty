@@ -216,11 +216,14 @@ impl Harness {
 
     fn quit(mut self) {
         self.send(b"\x1bq"); // Alt+Q
-        if self.screen().contains("Quit aiparty?") {
-            self.send(b"y");
-        }
         let deadline = Instant::now() + Duration::from_secs(5);
+        let mut confirmed = false;
         while Instant::now() < deadline {
+            // The question may take a moment to show on a busy machine.
+            if !confirmed && self.screen().contains("Quit aiparty?") {
+                confirmed = true;
+                self.send(b"y");
+            }
             if let Ok(Some(_)) = self.child.try_wait() {
                 return;
             }
@@ -815,12 +818,11 @@ fn overview_shows_every_tab_and_opens_one() {
     // Every tab of every workspace; beta's tabs haven't started.
     h.send(b"\x1bo"); // Alt+O
     h.wait_for("Overview", 3);
-    let screen = h.screen();
     for t in ["first-tab", "second-tab", "third-tab", "not started"] {
-        assert!(screen.contains(t), "{t} missing:\n{screen}");
+        h.wait_for(t, 3);
     }
     // The thumbnail shows the tab's latest output.
-    assert!(screen.contains("│thumb-42"), "{screen}");
+    h.wait_for("│thumb-42", 3);
 
     // `w`: only the current workspace.
     h.text("w");
@@ -1371,6 +1373,7 @@ command = "/bin/sh"
 args = ["-c", "sleep 2; echo 'Proceed with edit? (y/n)'; sleep 60"]
 icon = "*"
 idle_patterns = ['\(y/n\)']
+briefing = "none"
 "#,
     )
     .unwrap();
@@ -2008,6 +2011,218 @@ fn tab_bar_mouse_and_toast_counts() {
     h.send(b"\x1bj");
     h.send(b"\x1bj");
     h.wait_for("No split view  ×2", 3);
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An agent that answers questions with `aiparty reply` ("slow…" after 3 s)
+/// and prints everything else it is told.
+const ANSWERING_AGENT: &str = r##"
+import re, subprocess, sys, termios, time
+a = termios.tcgetattr(0)
+a[3] &= ~termios.ECHO
+termios.tcsetattr(0, termios.TCSANOW, a)
+print("answerer ready", flush=True)
+for line in sys.stdin:
+    m = re.match(r"\[aiparty\] Question #(\d+)", line)
+    if m:
+        q = sys.stdin.readline().strip()
+        print("asked:", q, flush=True)
+        if q.startswith("slow"):
+            time.sleep(3)
+        r = subprocess.run(["aiparty", "reply", m[1], "echo re-$((6*7)) " + q], capture_output=True, text=True)
+        print("reply:", r.stdout, r.stderr, flush=True)
+    else:
+        print("told:", line.strip(), flush=True)
+"##;
+
+#[test]
+fn ask_waits_for_the_answer() {
+    let dir = temp_dir("ask");
+    if python_agent(&dir, "answerer", ANSWERING_AGENT, "").is_none() {
+        return;
+    }
+    let h = Harness::start(&dir, &[]);
+    agent_and_shell(&h, "answerer", "answerer ready");
+
+    // The answer is the command's output, as text.
+    h.text("clear; echo \"<$(aiparty ask 1 'which port')>\"\r");
+    h.wait_for("<echo re-$((6*7)) which port>", 15);
+    // Nobody would answer in a shell, and a question is answered once.
+    h.text("clear; aiparty reply 1 again; aiparty ask 2 hi\r");
+    h.wait_for("nobody asked you a question #1", 5);
+    h.wait_for("can't ask your own tab", 5);
+
+    // An answer that comes too late for a shell is never typed into it
+    // (it would run), whether the command timed out or was killed.
+    h.text("clear; aiparty ask 1 'slow one' --timeout 1\r");
+    h.wait_for("arrives as a message", 10);
+    h.wait_for("A question from shell was answered", 15);
+    h.text("clear; timeout 2 aiparty ask 1 'slow two'; aiparty messages\r");
+    h.wait_for("question: slow two", 10);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !h.screen().contains("answer to #5") {
+        assert!(Instant::now() < deadline, "{}", h.screen());
+        h.text("clear; aiparty messages\r");
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    // Long enough for a message to be typed in, if one were queued.
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!h.screen().contains("re-42"), "{}", h.screen());
+
+    // Tasks: the agent is told of one for it once it can start.
+    h.text("clear; aiparty task add first; aiparty task add second --after 1 --for 1\r");
+    h.wait_for("waits for #1", 5);
+    h.text("clear; aiparty task claim 2; aiparty task claim; aiparty task done 1 finished\r");
+    h.wait_for("is meant for answerer", 5);
+    h.wait_for("can start now: #2", 5);
+    h.send(ALT_LEFT);
+    h.wait_for("told: Task #2 is for you: second", 15);
+    h.send(b"\x1be"); // Alt+E
+    h.wait_for("Task board", 3);
+    h.wait_for("Tasks (1 open)", 3);
+    h.text("n");
+    h.text("from the user");
+    h.send(ENTER);
+    h.wait_for("Tasks (2 open)", 3);
+    h.send(ESC);
+    h.wait_gone("Task board", 3);
+
+    // A role given in the rename dialog reaches the agent.
+    h.send(b"\x1br");
+    h.wait_for("Rename tab", 3);
+    h.send(b"\t");
+    h.text("reviewer");
+    h.send(ENTER);
+    h.wait_for("told: Your role in this workspace is now: reviewer", 15);
+    h.quit();
+
+    // Tasks and roles are saved.
+    let h = Harness::start(&dir, &[]);
+    h.send(ALT_RIGHT);
+    h.text("clear; aiparty tabs; aiparty task list\r");
+    h.wait_for("[reviewer]", 5);
+    h.wait_for("#2 [for answerer] second", 5);
+    h.wait_for("#3 [open] from the user", 5);
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn claims_warn_and_worktree_tabs_merge() {
+    let dir = temp_dir("worktree");
+    let repo = dir.join("proj");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").args(args).current_dir(&repo).output();
+        out.map(|o| (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string()))
+            .unwrap_or_default()
+    };
+    if !git(&["init", "-q", "-b", "trunk"]).0 {
+        return; // no git here
+    }
+    for (k, v) in [
+        ("user.name", "t"),
+        ("user.email", "t@example.com"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(&["config", k, v]);
+    }
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    git(&["add", "."]);
+    assert!(git(&["commit", "-q", "-m", "a"]).0);
+
+    let h = Harness::start_in(&dir, &repo, &[]);
+    h.wait_for(" default ", 5);
+    h.text("aiparty claim a.txt --for fixing\r");
+    h.wait_for("claimed ", 5);
+
+    // A second tab in the same folder is warned.
+    h.send(b"\x1bt");
+    h.wait_for("New tab", 3);
+    h.text("shell");
+    h.send(ENTER);
+    h.wait_gone("New tab", 3);
+    h.text("aiparty claim '*.txt'\r");
+    h.wait_for("WARNING: tab \"shell\" works on", 5);
+    h.text("clear; aiparty unclaim --all; aiparty claims\r");
+    h.wait_for("(for: fixing", 5);
+
+    // A tab on its own branch.
+    let open = |branch: &str| {
+        h.send(b"\x1bt");
+        h.wait_for("New tab", 3);
+        h.text("shell");
+        // Backwards from the list: role, then branch.
+        h.send(b"\x1b[Z");
+        h.send(b"\x1b[Z");
+        h.wait_for("▌ New branch", 3);
+        h.text(branch);
+        h.send(ENTER);
+        h.wait_gone("New tab", 3);
+        // The new tab is shown: its shell is in the worktree.
+        std::thread::sleep(Duration::from_millis(500));
+        h.text("clear; aiparty tabs | grep -o 'branch .*you'\r");
+        h.wait_for(&format!("branch {branch})  ← you"), 10);
+    };
+    let worktrees = || git(&["worktree", "list"]).1.lines().count();
+    open("feat/x");
+    assert_eq!(worktrees(), 2);
+    h.text("clear; echo two > a.txt; echo n > new.txt; aiparty diff 3\r");
+    h.wait_for("+two", 5);
+    h.wait_for("not in the diff", 5);
+    // Another tab sees the same work, and its own folder is untouched.
+    h.send(ALT_LEFT);
+    h.text("clear; aiparty diff feat/x --stat; aiparty diff 1\r");
+    h.wait_for("1 file changed", 5);
+    h.wait_for("(no changes)", 5);
+    h.send(ALT_RIGHT);
+
+    // Uncommitted work isn't merged and the tab stays; committed work is.
+    h.send(b"\x1bw"); // Alt+W
+    h.wait_for("has 2 uncommitted changes", 3);
+    h.send(DOWN);
+    h.wait_for("Merge feat/x into trunk", 3);
+    h.send(ENTER);
+    h.wait_for("Not merged, the tab stays", 5);
+    h.text("clear; git add -A; git commit -q -m two; echo committed-$((1+1))\r");
+    h.wait_for("committed-2", 5);
+    h.send(b"\x1bw");
+    h.wait_for("has 1 unmerged commit", 3);
+    h.send(DOWN);
+    h.send(ENTER);
+    h.wait_for("Merged feat/x", 5);
+    let until = |what: &str, ok: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !ok() {
+            assert!(Instant::now() < deadline, "{what}\n{}", h.screen());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "two\n");
+    until("worktree and branch removed", &|| {
+        worktrees() == 1 && !git(&["branch"]).1.contains("feat")
+    });
+
+    // Deleting unmerged work asks once more.
+    open("junk");
+    h.text("clear; echo x > x.txt; echo made-$((1+1))\r");
+    h.wait_for("made-2", 5);
+    h.send(b"\x1bw");
+    h.wait_for("has 1 uncommitted change.", 3);
+    h.send(DOWN);
+    h.send(DOWN);
+    h.send(ENTER);
+    h.wait_for("This loses 1", 3);
+    h.text("n");
+    assert_eq!(worktrees(), 2);
+    h.send(ENTER);
+    h.wait_for("This loses 1", 3);
+    h.text("y");
+    h.wait_gone("Close 'junk'", 3);
+    until("worktree and branch deleted", &|| {
+        worktrees() == 1 && !git(&["branch"]).1.contains("junk")
+    });
     h.quit();
     let _ = std::fs::remove_dir_all(&dir);
 }

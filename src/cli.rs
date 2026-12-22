@@ -5,7 +5,7 @@ use std::io::Read;
 
 use clap::Subcommand;
 
-use crate::ipc::{self, Op};
+use crate::ipc::{self, Op, TaskOp};
 use crate::messaging;
 
 #[derive(Subcommand, Debug)]
@@ -33,6 +33,62 @@ pub enum Command {
         #[arg(required = true, num_args = 1..)]
         args: Vec<String>,
     },
+    /// Ask another agent something and wait for its answer: aiparty ask "<tab>" "<question>"
+    ///
+    /// Prints the answer. If none comes in time, it arrives as a message later.
+    Ask {
+        tab: String,
+        /// `-` reads it from stdin.
+        question: String,
+        /// Seconds. The default stays below the 2 minutes many agents give a command.
+        #[arg(long, default_value_t = 110)]
+        timeout: u64,
+    },
+    /// Answer a question another tab asked: aiparty reply <number> "<answer>"
+    Reply {
+        #[arg(value_parser = crate::collab::parse_id)]
+        id: u64,
+        /// `-` reads it from stdin.
+        answer: String,
+    },
+    /// The workspace's shared task board.
+    #[command(subcommand)]
+    Task(TaskCommand),
+    /// Tell the other tabs which files you are working on.
+    ///
+    /// This is a hint, not a lock: it warns when another tab claimed the same
+    /// files. Claims end when the tab's process does.
+    Claim {
+        /// Files, folders or patterns (*, ? and **; quote them).
+        #[arg(required = true)]
+        paths: Vec<String>,
+        /// What for.
+        #[arg(long = "for", default_value = "")]
+        reason: String,
+    },
+    /// Give up claims on files.
+    Unclaim {
+        #[arg(required_unless_present = "all")]
+        paths: Vec<String>,
+        /// Give up all of this tab's claims.
+        #[arg(long, conflicts_with = "paths")]
+        all: bool,
+    },
+    /// List the files tabs have claimed.
+    Claims {
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show another tab's changes: its worktree's work, or its folder's uncommitted changes.
+    Diff {
+        tab: String,
+        /// Only list the files and how much changed.
+        #[arg(long)]
+        stat: bool,
+    },
+    /// Show or set this tab's role, e.g. "reviewer, doesn't edit" ("" clears it).
+    Role { role: Option<String> },
     /// Show the end of another tab's screen.
     Read {
         tab: String,
@@ -71,6 +127,87 @@ pub enum NoteCommand {
     Rm { key: String },
 }
 
+#[derive(Subcommand, Debug)]
+pub enum TaskCommand {
+    /// Add a task.
+    Add {
+        title: String,
+        /// More about it (`-` reads from stdin).
+        #[arg(long, short, default_value = "")]
+        details: String,
+        /// Tasks that must be done first, e.g. 1,2
+        #[arg(long, value_delimiter = ',', value_parser = crate::collab::parse_id)]
+        after: Vec<u64>,
+        /// The tab that should do it (it is told once the task can start).
+        #[arg(long = "for")]
+        to: Option<String>,
+    },
+    /// List the tasks.
+    List {
+        /// Older finished ones too.
+        #[arg(long)]
+        all: bool,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show a task with its details and result.
+    Show {
+        #[arg(value_parser = crate::collab::parse_id)]
+        id: u64,
+    },
+    /// Take a task (without a number: the next free one).
+    Claim {
+        #[arg(value_parser = crate::collab::parse_id)]
+        id: Option<u64>,
+    },
+    /// Finish a task (`-` reads the result from stdin).
+    Done {
+        #[arg(value_parser = crate::collab::parse_id)]
+        id: u64,
+        #[arg(default_value = "")]
+        result: String,
+    },
+    /// Give a task back.
+    Release {
+        #[arg(value_parser = crate::collab::parse_id)]
+        id: u64,
+    },
+    /// Delete a task.
+    Rm {
+        #[arg(value_parser = crate::collab::parse_id)]
+        id: u64,
+    },
+    /// Delete all finished tasks.
+    Clear,
+}
+
+fn to_task_op(cmd: TaskCommand) -> Result<TaskOp, String> {
+    Ok(match cmd {
+        TaskCommand::Add {
+            title,
+            details,
+            after,
+            to,
+        } => TaskOp::Add {
+            title,
+            details: stdin_if_dash(details)?,
+            after,
+            to,
+        },
+        TaskCommand::List { all, .. } => TaskOp::List { all },
+        TaskCommand::Show { id } => TaskOp::Show { id },
+        TaskCommand::Claim { id } => TaskOp::Claim { id },
+        TaskCommand::Done { id, result } => TaskOp::Done {
+            id,
+            result: stdin_if_dash(result)?,
+        },
+        TaskCommand::Release { id } => TaskOp::Release { id },
+        TaskCommand::Rm { id } => TaskOp::Rm { id },
+        TaskCommand::Clear => TaskOp::Clear,
+    })
+}
+
 fn stdin_if_dash(v: String) -> Result<String, String> {
     if v == "-" {
         let mut s = String::new();
@@ -85,6 +222,28 @@ fn to_op(cmd: Command) -> Result<Op, String> {
     Ok(match cmd {
         Command::Tabs { .. } => Op::Tabs,
         Command::Whoami => Op::WhoAmI,
+        Command::Ask { tab, question, timeout } => Op::Ask {
+            tab,
+            body: stdin_if_dash(question)?,
+            timeout_s: timeout,
+        },
+        Command::Reply { id, answer } => Op::Reply {
+            id,
+            body: stdin_if_dash(answer)?,
+        },
+        Command::Task(t) => Op::Task { task: to_task_op(t)? },
+        Command::Claim { paths, reason } => Op::Claim {
+            paths,
+            reason,
+            cwd: std::env::current_dir().ok(),
+        },
+        Command::Unclaim { paths, .. } => Op::Unclaim {
+            paths,
+            cwd: std::env::current_dir().ok(),
+        },
+        Command::Claims { .. } => Op::Claims,
+        Command::Diff { tab, stat } => Op::Diff { tab, stat },
+        Command::Role { role } => Op::Role { set: role },
         Command::Read { tab, lines } => Op::Read { tab, lines },
         Command::Messages { last } => Op::Messages { last },
         Command::Wait { tab, timeout } => Op::Wait {
@@ -136,10 +295,15 @@ pub fn run(cmd: Command) -> i32 {
     if let Command::AgentHelp = cmd {
         let ws = std::env::var(ipc::ENV_WORKSPACE).unwrap_or_else(|_| "?".into());
         let key = std::env::var(ipc::ENV_BRIDGE_KEY).unwrap_or_else(|_| "?".into());
-        println!("{}", messaging::briefing(&ws, "(see `aiparty whoami`)", &key));
+        println!("{}", messaging::briefing(&ws, "(see `aiparty whoami`)", "", &key));
         return 0;
     }
-    let json = matches!(cmd, Command::Tabs { json: true });
+    let json = matches!(
+        cmd,
+        Command::Tabs { json: true }
+            | Command::Claims { json: true }
+            | Command::Task(TaskCommand::List { json: true, .. })
+    );
     let result = to_op(cmd).and_then(ipc::call);
     match result {
         Ok(r) if r.ok => {

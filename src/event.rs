@@ -17,6 +17,22 @@ pub enum AppEvent {
     Ipc(crate::ipc::Request, Sender<crate::ipc::Response>),
     /// Git status of a folder (None: not a repository, or git failed).
     Git(std::path::PathBuf, Option<crate::git::GitInfo>),
+    /// An answer whose `aiparty ask` was gone when it came (the asking tab, the answer).
+    AnswerLost(TabId, String),
+    /// A git worktree operation finished.
+    Worktree(WorktreeEvent),
+}
+
+#[derive(Debug)]
+pub enum WorktreeEvent {
+    Created {
+        request: crate::app::NewWorktreeTab,
+        result: Result<(crate::worktree::Worktree, std::path::PathBuf), String>,
+    },
+    /// Merged into this branch; the tab can close.
+    Merged(TabId, Result<String, String>),
+    /// Removing one (of this branch) failed.
+    RemoveFailed(String, String),
 }
 
 /// Spawn the thread that forwards terminal input events.

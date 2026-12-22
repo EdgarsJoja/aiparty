@@ -5,6 +5,7 @@ mod app;
 mod claude_sessions;
 mod cli;
 mod clipboard;
+mod collab;
 mod config;
 mod event;
 mod fuzzy;
@@ -18,6 +19,7 @@ mod persistence;
 mod pty;
 mod theme;
 mod ui;
+mod worktree;
 
 use std::io::{Write, stdout};
 use std::sync::Mutex;

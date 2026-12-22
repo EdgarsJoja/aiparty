@@ -321,14 +321,20 @@ served by the running app over a private Unix socket and limited to the caller's
 and typed into the target once it is idle; an optional approval step (global, per-workspace override) holds
 agent-sent messages for review in the message board (Alt+B). Humans send with Alt+X, optionally including the
 end of the current tab's screen, to one tab or several (this covers "broadcast input"). Agents are briefed at
-start (`--append-system-prompt` for Claude Code, a first message for other agents). Possible follow-ups: an MCP
-server on the same socket, and message threads.
+start (`--append-system-prompt` for Claude Code, a first message for other agents).
+
+On top of messages (`src/app/collab.rs`, `src/collab.rs`): questions that wait for their answer (`ask` / `reply`, which
+are messages of their own kind, so approval and the log cover them), a task board with atomic claims and dependencies
+(`task`, Alt+E), advisory file claims (`claim`), roles (`role`) and `diff` of another tab's work.
+
+Possible follow-ups: an MCP server on the same socket; agents opening tabs (`spawn`, with approval and a limit); event
+subscriptions (tell me when a tab exits); a limit on agent-to-agent exchanges without the user.
 
 ## 9. Future Ideas (post-v1, ordered by estimated value)
 
 Notifications, themes and the Settings screen are now part of v1 (above). These remain for later:
 
-1. **Git worktree per tab**: "New isolated agent" creates `git worktree add` on a new branch so parallel agents don't overwrite each other. The tab shows the branch name, and closing the tab offers merge, keep or delete.
+1. ✅ **Git worktree per tab**: *New branch* in the new-tab dialog creates `git worktree add` on a new branch so parallel agents don't overwrite each other. The tab is named after the branch, and closing it offers keep, merge or delete (`src/worktree.rs`).
 2. **Daemon / detach mode**: a client-server split (a Unix socket, like tmux), so agents survive closing the TUI or an SSH drop. `aiparty attach`.
 3. ✅ **Split panes**: 2–4 tabs side by side (Alt+V, Alt+J, Alt+Z, Alt+Shift+V); overview marks (Space) open as a split. See §4.
 4. **Prompt snippets / templates**: a palette of saved prompts with variables (`{{file}}`), inserted into the active agent.

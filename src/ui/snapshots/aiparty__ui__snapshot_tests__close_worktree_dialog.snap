@@ -1,0 +1,24 @@
+---
+source: src/ui/snapshot_tests.rs
+expression: screen(&app)
+---
+ >_  ◆ api    1 ● planner   2 ⠋ coder ·api   3 ! coder ·web   4 ✕ shell                ! web 1  1/2 
+╭ ✻ planner ───────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│             ╭ Close 'feat/login' ──────────────────────────────────────────────────╮             │
+│             │ Branch feat/login has 2 uncommitted changes and 1 unmerged commit.   │             │
+│             │                                                                      │             │
+│             │  Keep the worktree and its branch                                    │             │
+│             │ ▌Merge feat/login into main, then delete the worktree                │             │
+│             │  Delete the worktree without merging                                 │             │
+│             │                                                                      │             │
+│             │                                                                      │             │
+│             │ ↑↓ choose  Enter close the tab  Esc cancel                           │             │
+│             ╰──────────────────────────────────────────────────────────────────────╯             │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ CLOSE                                                   ↑↓ choose  Enter close the tab  Esc cancel

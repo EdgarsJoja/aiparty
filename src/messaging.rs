@@ -93,6 +93,17 @@ impl MsgState {
     }
 }
 
+/// What a message is to its receiver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MsgKind {
+    #[default]
+    Plain,
+    /// Its sender waits for `aiparty reply <id>` (`aiparty ask`).
+    Question,
+    /// The answer to the question with this id.
+    Answer(u64),
+}
+
 #[derive(Debug, Clone)]
 pub struct Message {
     pub id: u64,
@@ -112,6 +123,7 @@ pub struct Message {
     pub state: MsgState,
     /// Deliver `body` exactly as is (results of bridge requests).
     pub raw: bool,
+    pub kind: MsgKind,
     /// The user was told this message is stuck.
     pub warned: bool,
 }
@@ -219,13 +231,24 @@ pub fn format_delivery(header: bool, bridge: bool, m: &Message) -> String {
     // The hint names the block markers apart, so however the receiving TUI
     // wraps this line, no runnable block appears.
     let reply = match (&m.reply_to, bridge) {
+        _ if m.kind == MsgKind::Question && bridge => format!(" — answer with a reply block for {}", m.id),
+        _ if m.kind == MsgKind::Question => format!(
+            " — it is waiting; answer with: aiparty reply {} \"<answer>\" (if you can't run commands, write a reply block for {} instead)",
+            m.id, m.id
+        ),
+        _ if matches!(m.kind, MsgKind::Answer(_)) => String::new(),
         (Some(t), false) => format!(
             " — reply with: aiparty send \"{t}\" \"<message>\" (if you can't run commands, write a send block to \"{t}\" instead)"
         ),
         (Some(t), true) => format!(" — reply with a send block to \"{t}\""),
         (None, _) => String::new(),
     };
-    format!("[aiparty] Message from {}{reply}:\n{body}", m.from_label)
+    let what = match m.kind {
+        MsgKind::Plain => "Message".to_string(),
+        MsgKind::Question => format!("Question #{}", m.id),
+        MsgKind::Answer(q) => format!("Answer to your question #{q}"),
+    };
+    format!("[aiparty] {what} from {}{reply}:\n{body}", m.from_label)
 }
 
 /// Make `[[aiparty …]]` blocks quoted in text that aiparty types into a tab
@@ -287,30 +310,49 @@ pub fn status_name(s: AgentStatus) -> String {
 
 /// Explains to an agent how to work with the other tabs. `key` is the tab's
 /// bridge key, which its `[[aiparty:<key> …]]` blocks must carry.
-pub fn briefing(workspace: &str, title: &str, key: &str) -> String {
+pub fn briefing(workspace: &str, title: &str, role: &str, key: &str) -> String {
+    let role = role_text(role);
     let text = format!(
         "You are running inside aiparty (a terminal for running several AI agents side by side) as tab \"{title}\" \
-in workspace \"{workspace}\". Other tabs in this workspace run other agents or shells, possibly in other folders. \
+in workspace \"{workspace}\".{role} Other tabs in this workspace run other agents or shells, possibly in other folders. \
 You can collaborate with them through the `aiparty` command in your shell:
-- aiparty tabs — list the tabs (number, title, agent, folder, status)
+- aiparty tabs — list the tabs (number, title, agent, folder, status, role)
 - aiparty send \"<tab>\" \"<message>\" — message another tab (by number or title; quote a title that has spaces); \
 it is delivered when that tab is idle
+- aiparty ask \"<tab>\" \"<question>\" — ask another agent and wait for its answer, which is printed (after --timeout \
+seconds, default 110, it arrives as a message instead)
+- aiparty reply <number> \"<answer>\" — answer a question you were asked
 - aiparty read \"<tab>\" --lines 40 — show the end of another tab's screen
 - aiparty note set <key> \"<value>\" / aiparty note get <key> / aiparty note list — notes shared by the whole workspace
+- aiparty task list / add \"<title>\" [--details \"…\"] [--after 1,2] [--for \"<tab>\"] / claim [<number>] / \
+done <number> \"<result>\" / show <number> / release <number> — the shared task board; claim a task before working on it
+- aiparty claim <path>… --for \"<why>\" / aiparty unclaim <path>… / aiparty claims — tell the others which files you are \
+editing (quote wildcards); claim before larger edits in a shared folder, and if it warns of an overlap, coordinate first
+- aiparty diff \"<tab>\" [--stat] — another tab's changes, to review them
+- aiparty role \"<role>\" — describe what you do, for the others
 - aiparty wait \"<tab>\" — wait until another tab is idle
 - aiparty messages — recent messages in this workspace
 Messages from other tabs arrive as user input starting with \"[aiparty] Message from\"; answer them with aiparty send. \
+Ones starting with \"[aiparty] Question\" must be answered with aiparty reply. \
 Use this when coordinating helps (handing off work, sharing findings, asking another agent about its part).
 If the `aiparty` command isn't available where you run (for example inside a container or sandbox), write blocks in \
 your reply instead, each marker on its own line; aiparty reads them from your output:
 [[aiparty send <tab>]]
 your message
 [[/aiparty]]
-Also [[aiparty tabs]], [[aiparty read <tab> 40]], [[aiparty note get <key>]], [[aiparty note list]], and \
-[[aiparty note set <key>]] … [[/aiparty]]. Results come back as messages starting with \"[aiparty] Result of\". \
+Also [[aiparty tabs]], [[aiparty read <tab> 40]], [[aiparty note get <key>]], [[aiparty note list]], \
+[[aiparty task list]], [[aiparty task claim <number>]], [[aiparty claim <path>]], and, with a text and [[/aiparty]] like \
+send: note set <key>, ask <tab>, reply <number>, task add, task done <number>. Results come back as messages starting with \"[aiparty] Result of\". \
 Write the opening marker exactly as shown, with \"aiparty:{key}\": blocks without it are ignored."
     );
     with_key(&text, key)
+}
+
+fn role_text(role: &str) -> String {
+    match role.trim() {
+        "" => String::new(),
+        r => format!(" Your role here: {r}."),
+    }
 }
 
 /// Put the tab's key into every opening marker of a briefing.
@@ -345,18 +387,24 @@ pub fn new_bridge_key() -> String {
 }
 
 /// Briefing for agents that can't run the `aiparty` command (sandboxed).
-pub fn briefing_bridge(workspace: &str, title: &str, key: &str) -> String {
+pub fn briefing_bridge(workspace: &str, title: &str, role: &str, key: &str) -> String {
+    let role = role_text(role);
     let text = format!(
         "You are running inside aiparty (a terminal for running several AI agents side by side) as tab \"{title}\" \
-in workspace \"{workspace}\". Other tabs in this workspace run other agents or shells. You are sandboxed and cannot run \
+in workspace \"{workspace}\".{role} Other tabs in this workspace run other agents or shells. You are sandboxed and cannot run \
 the `aiparty` command, but aiparty reads what you write: to talk to other tabs, put one of these blocks in your reply \
 as plain text, each marker on its own line (replace <tab> with a tab number or title, <key> with a name):
 [[aiparty send <tab>]]
 your message (may span lines)
 [[/aiparty]]
 Use `all` as the tab (`[[aiparty send all]]`) to message every other tab. Save a note shared by the workspace the \
-same way: `[[aiparty note set <key>]]`, then the value, then `[[/aiparty]]`.
+same way: `[[aiparty note set <key>]]`, then the value, then `[[/aiparty]]`. These also take a text like that:
+`[[aiparty ask <tab>]]` a question, whose answer arrives as a message; `[[aiparty reply <number>]]` your answer to a \
+message starting with \"[aiparty] Question\"; `[[aiparty task add]]` a task for the shared board (title on the first line, \
+then details); `[[aiparty task done <number>]]` its result.
 [[aiparty tabs]]  [[aiparty read <tab> 40]]  [[aiparty note get <key>]]  [[aiparty note list]]  [[aiparty messages]]
+[[aiparty task list]]  [[aiparty task claim <number>]]  [[aiparty task show <number>]]  [[aiparty claims]]
+[[aiparty claim <path>]] tells the others which files you are editing (before larger edits), [[aiparty unclaim <path>]] ends it.
 Each block runs only once; to ask the same thing again, end the command with a new tag, e.g. [[aiparty read <tab> 40 #2]].
 Results arrive as messages starting with \"[aiparty] Result of\"; messages from other tabs start with \
 \"[aiparty] Message from\". Write the opening marker exactly as shown, with \"aiparty:{key}\": blocks \
@@ -421,9 +469,23 @@ fn strip_tag(head: &str) -> &str {
     }
 }
 
+/// `reply #3` and `task done #3` name a number, not a repeat's tag.
+fn unhash_id(head: &str) -> String {
+    let mut words: Vec<&str> = head.split_whitespace().collect();
+    let at = match words.first() {
+        Some(&"reply") => 1,
+        Some(&"task") => 2,
+        _ => return words.join(" "),
+    };
+    if let Some(w) = words.get_mut(at) {
+        *w = w.trim_start_matches('#');
+    }
+    words.join(" ")
+}
+
 /// Turn a block's command line (and body) into an operation.
 fn bridge_op(head: &str, body: Option<&str>) -> Option<crate::ipc::Op> {
-    use crate::ipc::Op;
+    use crate::ipc::{Op, TaskOp};
     let head = strip_tag(head);
     if head.contains('<') || head.contains('>') {
         return None; // a placeholder from the instructions, e.g. `send <tab>`
@@ -433,6 +495,71 @@ fn bridge_op(head: &str, body: Option<&str>) -> Option<crate::ipc::Op> {
     Some(match cmd {
         "tabs" => Op::Tabs,
         "messages" => Op::Messages { last: 20 },
+        "ask" => {
+            let body = body?.trim().to_string();
+            let tab = unquote(rest);
+            if tab.is_empty() || body.is_empty() || is_placeholder(&body) {
+                return None;
+            }
+            Op::Ask {
+                tab,
+                body,
+                timeout_s: 0,
+            }
+        }
+        "reply" => {
+            let body = body?.trim().to_string();
+            if body.is_empty() || is_placeholder(&body) {
+                return None;
+            }
+            Op::Reply {
+                id: crate::collab::parse_id(rest).ok()?,
+                body,
+            }
+        }
+        "task" => {
+            let (sub, arg) = rest.split_once(' ').unwrap_or((rest, ""));
+            let id = crate::collab::parse_id(arg);
+            Op::Task {
+                task: match sub {
+                    "list" => TaskOp::List { all: false },
+                    "claim" if arg.is_empty() => TaskOp::Claim { id: None },
+                    "claim" => TaskOp::Claim { id: Some(id.ok()?) },
+                    "show" => TaskOp::Show { id: id.ok()? },
+                    "release" => TaskOp::Release { id: id.ok()? },
+                    "add" => {
+                        let (title, details) = body?.trim().split_once('\n').unwrap_or((body?.trim(), ""));
+                        if title.is_empty() || is_placeholder(title) {
+                            return None;
+                        }
+                        TaskOp::Add {
+                            title: title.to_string(),
+                            details: details.to_string(),
+                            after: vec![],
+                            to: None,
+                        }
+                    }
+                    "done" if !is_placeholder(body?) => TaskOp::Done {
+                        id: id.ok()?,
+                        result: body?.trim().to_string(),
+                    },
+                    _ => return None,
+                },
+            }
+        }
+        "claims" => Op::Claims,
+        "claim" | "unclaim" if !rest.is_empty() => {
+            let paths = rest.split_whitespace().map(unquote).collect();
+            if cmd == "claim" {
+                Op::Claim {
+                    paths,
+                    reason: String::new(),
+                    cwd: None,
+                }
+            } else {
+                Op::Unclaim { paths, cwd: None }
+            }
+        }
         "whoami" => Op::WhoAmI,
         "read" => {
             let mut parts: Vec<&str> = rest.split_whitespace().collect();
@@ -491,7 +618,10 @@ fn bridge_op(head: &str, body: Option<&str>) -> Option<crate::ipc::Op> {
 
 fn needs_body(head: &str) -> bool {
     let head = strip_tag(head);
-    head.starts_with("send ") || head.starts_with("note set ")
+    ["send ", "note set ", "ask ", "reply ", "task done "]
+        .iter()
+        .any(|c| head.starts_with(c))
+        || head == "task add"
 }
 
 const BLOCK_END: &str = "[[/aiparty]]";
@@ -515,7 +645,7 @@ pub fn parse_bridge_blocks(text: &str, key: &str) -> Vec<BridgeRequest> {
             continue;
         };
         let rest = rest.trim();
-        let head = head.split_whitespace().collect::<Vec<_>>().join(" ");
+        let head = unhash_id(head);
         if !needs_body(&head) {
             if !rest.is_empty() {
                 continue; // prose that mentions a command
@@ -596,8 +726,8 @@ mod tests {
                 .all(|k| k.len() == 8 && k.chars().all(|c| c.is_ascii_alphanumeric()))
         );
         // The briefings show the keyed form.
-        assert!(briefing_bridge("w", "t", "abc").contains("[[aiparty:abc send <tab>]]"));
-        assert!(briefing("w", "t", "abc").contains("\"aiparty:abc\""));
+        assert!(briefing_bridge("w", "t", "", "abc").contains("[[aiparty:abc send <tab>]]"));
+        assert!(briefing("w", "t", "", "abc").contains("\"aiparty:abc\""));
     }
 
     fn titles(v: &[&str]) -> Vec<String> {
@@ -704,6 +834,7 @@ mod tests {
             created: 0,
             state: MsgState::Queued,
             raw: false,
+            kind: MsgKind::Plain,
             warned: false,
         };
         let text = format_delivery(true, false, &m);
@@ -712,8 +843,23 @@ mod tests {
         assert!(text.ends_with("line1\nline2"));
         assert_eq!(format_delivery(false, false, &m), "line1\nline2");
         assert!(format_delivery(true, true, &m).contains("send block to \"api\""));
+        let q = Message {
+            kind: MsgKind::Question,
+            ..m.clone()
+        };
+        let text = format_delivery(true, false, &q);
+        assert!(text.starts_with("[aiparty] Question #1 from tab \"api\"") && text.contains("aiparty reply 1 "));
+        assert!(format_delivery(true, true, &q).contains("reply block for 1"));
+        let a = Message {
+            kind: MsgKind::Answer(1),
+            ..m.clone()
+        };
+        assert!(format_delivery(true, false, &a).starts_with("[aiparty] Answer to your question #1 from tab"));
         // However the receiving TUI wraps the header, it holds no runnable block.
-        for text in [format_delivery(true, false, &m), format_delivery(true, true, &m)] {
+        for text in [&m, &q]
+            .map(|m| [true, false].map(|b| format_delivery(true, b, m)))
+            .concat()
+        {
             let words: Vec<&str> = text.lines().next().unwrap().split(' ').collect();
             for cut in 0..words.len() {
                 for end in cut..words.len() {
@@ -802,6 +948,46 @@ mod tests {
     }
 
     #[test]
+    fn parses_collaboration_blocks() {
+        use crate::ipc::{Op, TaskOp};
+        let one = |t: &str| {
+            let r = parse(t);
+            assert_eq!(r.len(), 1, "{t}: {r:?}");
+            r[0].op.clone()
+        };
+        assert!(
+            matches!(one("[[aiparty ask web]]\nport?\n[[/aiparty]]"), Op::Ask { tab, body, .. } if tab == "web" && body == "port?")
+        );
+        // The number may be written as in "Question #12".
+        for t in ["reply 12", "reply #12", "reply 12 #2"] {
+            let op = one(&format!("[[aiparty {t}]] 8080 [[/aiparty]]"));
+            assert_eq!(
+                op,
+                Op::Reply {
+                    id: 12,
+                    body: "8080".into()
+                }
+            );
+        }
+        let task = |t: &str| match one(t) {
+            Op::Task { task } => task,
+            o => panic!("{o:?}"),
+        };
+        assert_eq!(task("[[aiparty task claim #3]]"), TaskOp::Claim { id: Some(3) });
+        assert_eq!(task("[[aiparty task claim]]"), TaskOp::Claim { id: None });
+        assert!(
+            matches!(task("[[aiparty task add]]\nfix it\nsoon\n[[/aiparty]]"), TaskOp::Add { title, details, .. } if title == "fix it" && details == "soon")
+        );
+        assert!(matches!(
+            task("[[aiparty task done 3]] ok [[/aiparty]]"),
+            TaskOp::Done { id: 3, .. }
+        ));
+        assert!(matches!(one("[[aiparty claim src/a.rs src/b]]"), Op::Claim { paths, .. } if paths.len() == 2));
+        assert_eq!(one("[[aiparty claims]]"), Op::Claims);
+        assert!(parse("[[aiparty reply 12]] … [[/aiparty]]").is_empty());
+    }
+
+    #[test]
     fn wrapping_does_not_change_a_block() {
         let forms = [
             "[[aiparty send 2]] please regenerate the api client now [[/aiparty]]",
@@ -845,7 +1031,7 @@ See [[aiparty tabs]] for the list.
         let b = parse("[[aiparty send all]]\nhi\n[[/aiparty]]");
         assert_eq!(a[0].hash, b[0].hash);
         // Nothing in the briefing runs.
-        assert!(parse(&briefing_bridge("w", "t", K)).is_empty());
+        assert!(parse(&briefing_bridge("w", "t", "", K)).is_empty());
     }
 
     #[test]
@@ -905,14 +1091,15 @@ ok
         assert_eq!(parse(screen)[0].hash, r[0].hash);
         assert_ne!(r[0].hash, r[1].hash);
         // the instructions themselves contain no runnable block
-        assert!(parse(&briefing_bridge("ws", "t", K)).is_empty());
-        assert!(parse(&briefing("ws", "t", K)).is_empty());
-        assert!(briefing("ws", "t", K).contains("[[aiparty:k3y send <tab>]]"));
+        assert!(parse(&briefing_bridge("ws", "t", "", K)).is_empty());
+        assert!(parse(&briefing("ws", "t", "", K)).is_empty());
+        assert!(briefing("ws", "t", "", K).contains("[[aiparty:k3y send <tab>]]"));
     }
 
     #[test]
     fn briefing_args_are_expanded() {
-        let b = briefing("ws", "api", K);
+        let b = briefing("ws", "api", "reviewer", K);
+        assert!(b.contains("Your role here: reviewer."));
         assert!(b.contains("tab \"api\"") && b.contains("workspace \"ws\"") && b.contains("aiparty send"));
         let args = expand_args(&["--append-system-prompt".into(), "{briefing}".into()], "HELLO");
         assert_eq!(args, vec!["--append-system-prompt", "HELLO"]);

@@ -17,7 +17,7 @@ use crate::config::{BriefingMode, Config};
 use crate::event::{AppEvent, TabId, spawn_input_thread};
 use crate::ipc::{self, Op, Response};
 use crate::keymap::{Keymap, key_to_bytes};
-use crate::messaging::{self, EnterStep, Message, MsgState, PendingEnter, Readiness};
+use crate::messaging::{self, EnterStep, Message, MsgKind, MsgState, PendingEnter, Readiness};
 use crate::model::{Tab, Workspace, ago};
 use crate::notify::{Level, Notifier, NotifyKind, Request};
 use crate::persistence::{self, SavedState};
@@ -26,8 +26,8 @@ use crate::pty::{AgentStatus, PtySession, SpawnSpec};
 use crate::theme::Theme;
 use crate::ui::board::{self, BoardState};
 use crate::ui::dialogs::{
-    ChangeAgentState, ComposeState, ConfirmAction, ConfirmState, NewTabState, ProfileEditorState, RenameState,
-    WorkspaceFormState,
+    ChangeAgentState, CloseWorktreeState, ComposeState, ConfirmAction, ConfirmState, NewTabState, ProfileEditorState,
+    RenameState, WorkspaceFormState,
 };
 use crate::ui::dir_picker::{self, DirPickerState};
 use crate::ui::help::HelpState;
@@ -37,16 +37,20 @@ use crate::ui::notifications::{self, NotificationsState};
 use crate::ui::overview::{self, OverviewState};
 use crate::ui::palette::PaletteState;
 use crate::ui::settings::SettingsState;
+use crate::ui::tasks::{self, TasksState};
 use crate::ui::{self, dialogs, help, manager, palette, settings};
 
 mod cli_requests;
+mod collab;
 mod copy_mode;
 mod delivery;
 mod mouse;
 mod search;
 mod selection;
 
+pub use collab::NewWorktreeTab;
 pub use copy_mode::CopyState;
+use delivery::NewMessage;
 pub use search::SearchState;
 pub use selection::{Selection, line_of};
 
@@ -67,6 +71,8 @@ pub enum Mode {
     ChangeAgent(ChangeAgentState),
     Overview(OverviewState),
     Notifications(NotificationsState),
+    Tasks(TasksState),
+    CloseWorktree(CloseWorktreeState),
 }
 
 impl Mode {
@@ -127,6 +133,7 @@ pub struct App {
     pub launch_dir: PathBuf,
     socket: Option<PathBuf>,
     waiters: Vec<Waiter>,
+    askers: Vec<collab::Asker>,
     next_msg_id: u64,
     /// Text selected with the mouse in the pane.
     pub selection: Option<Selection>,
@@ -192,6 +199,7 @@ impl App {
             launch_dir,
             socket: None,
             waiters: vec![],
+            askers: vec![],
             next_msg_id: 0,
             selection: None,
             copy: None,
@@ -223,11 +231,16 @@ impl App {
                     let mut tab = Tab::new(app.alloc_id(), &st.profile, st.cwd);
                     tab.title = st.title;
                     tab.custom_title = st.custom_title;
+                    tab.role = st.role;
+                    tab.worktree = st.worktree;
                     if st.stopped {
                         tab.status = AgentStatus::Stopped;
                     }
                     ws.tabs.push(tab);
                 }
+                ws.tasks = sw
+                    .tasks
+                    .map_tabs(|i| ws.tabs.get(usize::try_from(i).ok()?).map(|t| t.id));
                 ws.active_tab = sw.active_tab;
                 ws.clamp_active();
                 ws.panes = sw.panes.iter().filter_map(|&i| ws.tabs.get(i).map(|t| t.id)).collect();
@@ -308,6 +321,7 @@ impl App {
             launch_dir: PathBuf::from("/srv/project"),
             socket: None,
             waiters: vec![],
+            askers: vec![],
             next_msg_id: 0,
             selection: None,
             copy: None,
@@ -566,7 +580,7 @@ impl App {
         }
         let m = &self.cfg.messaging;
         if let (true, true, true, Some(p)) = (m.enabled, m.briefing, self.socket.is_some(), &profile) {
-            let text = briefing_for(p, ws_name, &tab.title, &tab.bridge_key);
+            let text = briefing_for(p, ws_name, tab);
             match p.briefing_mode() {
                 BriefingMode::Args => args.extend(messaging::expand_args(&p.briefing_args(), &text)),
                 BriefingMode::FirstMessage => {
@@ -619,7 +633,18 @@ impl App {
     }
 
     pub fn spawn_tab(&mut self, ws: usize, profile: &str, cwd: PathBuf) -> usize {
+        let tab = Tab::new(self.alloc_id(), profile, cwd);
+        self.add_tab(ws, tab)
+    }
+
+    pub fn spawn_tab_as(&mut self, ws: usize, profile: &str, cwd: PathBuf, role: &str) -> usize {
         let mut tab = Tab::new(self.alloc_id(), profile, cwd);
+        tab.role = collab::clean_role(role);
+        self.add_tab(ws, tab)
+    }
+
+    /// Start a tab and put it last in the workspace.
+    pub fn add_tab(&mut self, ws: usize, mut tab: Tab) -> usize {
         let ws_name = self.workspaces[ws].name.clone();
         self.start_session(&mut tab, &ws_name);
         self.workspaces[ws].tabs.push(tab);
@@ -673,6 +698,8 @@ impl App {
                 ws.active_tab -= 1;
             }
             ws.clamp_active();
+            ws.tasks.drop_tab(id);
+            self.drop_claims(id);
             self.notifier.forget(id);
             self.mark_state_dirty();
             self.on_tab_switched();
@@ -697,6 +724,7 @@ impl App {
         }
         tab.stop();
         let title = tab.title.clone();
+        self.drop_claims(id);
         self.notifier.forget(id);
         self.notifier.toast(
             &format!("Stopped '{title}'"),
@@ -722,6 +750,7 @@ impl App {
             tab.stop();
             ids.push(tab.id);
         }
+        ws.claims.clear();
         let name = ws.name.clone();
         for id in ids {
             self.notifier.forget(id);
@@ -752,6 +781,7 @@ impl App {
     pub fn restart_tab(&mut self, ws: usize, ti: usize) {
         let mut tab = std::mem::replace(&mut self.workspaces[ws].tabs[ti], Tab::new(0, "", PathBuf::new()));
         tab.session = None;
+        self.drop_claims(tab.id);
         let ws_name = self.workspaces[ws].name.clone();
         self.start_session(&mut tab, &ws_name);
         self.workspaces[ws].tabs[ti] = tab;
@@ -966,6 +996,8 @@ impl App {
                     self.dirty = true;
                 }
             }
+            AppEvent::AnswerLost(tab, answer) => self.on_answer_lost(tab, answer),
+            AppEvent::Worktree(ev) => self.on_worktree_event(ev),
             AppEvent::Ipc(req, reply) => {
                 if let Some(r) = self.handle_ipc(req, &reply) {
                     let _ = reply.send(r);
@@ -989,6 +1021,8 @@ impl App {
         }
         tab.status = AgentStatus::Exited(code);
         tab.working_since = None;
+        self.workspaces[wi].claims.retain(|c| c.tab != id);
+        let tab = &mut self.workspaces[wi].tabs[ti];
         if code != 0 {
             tab.last_event = Some((NotifyKind::Crashed, Instant::now()));
             if !visible {
@@ -1135,6 +1169,7 @@ impl App {
         changed |= self.detect_agents(now);
         changed |= self.check_away(now);
         changed |= self.scan_bridges(now);
+        self.hand_over_answers(now);
         changed |= self.deliver_messages(now);
         self.check_waiters(now);
         if self.notifier.expire() {
@@ -1250,7 +1285,12 @@ impl App {
                     }
                 }
                 Mode::DirPicker(s) => s.filter.insert_str(first_line),
-                Mode::Rename(s) => s.input.insert_str(first_line),
+                Mode::Rename(s) => s.focused_input().insert_str(first_line),
+                Mode::Tasks(s) => {
+                    if let Some(i) = &mut s.adding {
+                        i.insert_str(first_line)
+                    }
+                }
                 Mode::ChangeAgent(s) => s.filter.insert_str(first_line),
                 Mode::ProfileEditor(s) => {
                     if let Some(i) = s.focused_input() {
@@ -1299,6 +1339,8 @@ impl App {
             Mode::ChangeAgent(s) => dialogs::handle_change_agent(self, s, key),
             Mode::Overview(s) => overview::handle_key(self, s, key),
             Mode::Notifications(s) => notifications::handle_key(self, s, key),
+            Mode::Tasks(s) => tasks::handle_key(self, s, key),
+            Mode::CloseWorktree(s) => dialogs::handle_close_worktree(self, s, key),
         };
         match result {
             ModeResult::Keep => self.modes.push(mode),
@@ -1357,8 +1399,8 @@ impl App {
             Action::RenameTab => {
                 let Some(tab) = self.ws().active() else { return };
                 let id = tab.id;
-                let title = tab.title.clone();
-                self.modes.push(Mode::Rename(RenameState::new(id, &title)));
+                let st = RenameState::new(id, &tab.title, &tab.role);
+                self.modes.push(Mode::Rename(st));
             }
             Action::RestartTab => self.restart_active(),
             Action::StopTab => {
@@ -1473,6 +1515,7 @@ impl App {
             }
             Action::Help => self.modes.push(Mode::Help(HelpState::default())),
             Action::MessageBoard => self.modes.push(Mode::Board(BoardState::new(self))),
+            Action::TaskBoard => self.modes.push(Mode::Tasks(TasksState::default())),
             Action::NotificationLog => {
                 self.notifier.unread = 0;
                 self.modes.push(Mode::Notifications(NotificationsState::default()));
@@ -1487,11 +1530,7 @@ impl App {
                     return;
                 };
                 let title = tab.title.clone();
-                let text = format!(
-                    "{}{}",
-                    briefing_for(&p, &ws_name, &title, &tab.bridge_key),
-                    messaging::FIRST_MESSAGE_SUFFIX
-                );
+                let text = format!("{}{}", briefing_for(&p, &ws_name, tab), messaging::FIRST_MESSAGE_SUFFIX);
                 if let Some(t) = self.workspaces[ws].active_mut() {
                     t.briefing_pending = Some(text);
                 }
@@ -1538,19 +1577,10 @@ impl App {
         self.dirty = true;
     }
 
-    /// Close a tab, asking first if its process runs (and the settings say so).
+    /// Close a tab, asking first if needed.
     pub fn request_close(&mut self, id: TabId) {
-        let Some((wi, ti)) = self.locate(id) else { return };
-        let tab = &self.workspaces[wi].tabs[ti];
-        if tab.is_running() && self.cfg.general.confirm_close_running {
-            let msg = format!("Close '{}'? The running process will be killed.", tab.title);
-            self.modes.push(Mode::Confirm(ConfirmState::new(
-                "Close tab",
-                msg,
-                ConfirmAction::CloseTab(id),
-            )));
-        } else {
-            self.close_tab(id);
+        if let Some(dialog) = self.close_or_ask(id) {
+            self.modes.push(dialog);
         }
     }
 
@@ -1636,6 +1666,13 @@ impl App {
             ConfirmAction::DeleteWorkspace(i) => self.delete_workspace(i),
             ConfirmAction::StopWorkspace(i) => self.stop_workspace(i),
             ConfirmAction::Quit => self.should_quit = true,
+            ConfirmAction::DeleteWorktree(id) => {
+                self.delete_worktree(id);
+                // The confirm came from the close dialog: close it too.
+                if matches!(self.modes.last(), Some(Mode::CloseWorktree(_))) {
+                    self.modes.pop();
+                }
+            }
             ConfirmAction::ChangeAgent(id, pi) => {
                 self.change_agent(id, pi);
                 // The confirm came from the change-agent dialog: close it too.
@@ -1675,6 +1712,8 @@ impl App {
                 tab.title = name.to_string();
                 tab.custom_title = true;
             }
+            let title = tab.title.clone();
+            self.workspaces[wi].tasks.rename_tab(id, &title);
             self.mark_state_dirty();
         }
     }
@@ -1763,11 +1802,11 @@ fn pick_launch_workspace(workspaces: &[Workspace], saved: usize, dir: &std::path
 }
 
 /// The briefing for a profile: the CLI version, or blocks for sandboxed agents.
-pub(super) fn briefing_for(p: &crate::config::AgentProfile, ws: &str, title: &str, key: &str) -> String {
+pub(super) fn briefing_for(p: &crate::config::AgentProfile, ws: &str, tab: &Tab) -> String {
     if p.sandboxed {
-        messaging::briefing_bridge(ws, title, key)
+        messaging::briefing_bridge(ws, &tab.title, &tab.role, &tab.bridge_key)
     } else {
-        messaging::briefing(ws, title, key)
+        messaging::briefing(ws, &tab.title, &tab.role, &tab.bridge_key)
     }
 }
 

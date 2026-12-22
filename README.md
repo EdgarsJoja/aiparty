@@ -78,7 +78,7 @@ The screenshots come from a scripted session of the real binary (`make screensho
 | Alt+Shift+← / → | move tab |
 | Alt+1…9 | go to tab N |
 | Alt+↑ / Alt+↓ | previous / next workspace |
-| Alt+T / Alt+W / Alt+R | new / close / rename tab |
+| Alt+T / Alt+W / Alt+R | new / close / rename tab (and set its role) |
 | Alt+K | stop this tab's process (the tab stays; Enter starts it again) |
 | Alt+M | workspace manager (`n` new, `e` edit name + root folder, `d` delete, `s` stop/start its processes, `/` filter) |
 | Alt+O | overview: live thumbnails of every tab (Enter opens, Tab / Shift+Tab jump to the next / previous tab needing you, Space marks tabs to open side by side, `z` zoom, `x` message, `r` restart, `d` close, `w` this workspace / all, `s` sort by urgency, `/` filter) |
@@ -87,6 +87,7 @@ The screenshots come from a scripted session of the real binary (`make screensho
 | Alt+P | command palette (actions, workspaces, tabs, themes) |
 | Alt+N | jump to the next tab that needs input |
 | Alt+B | message board (messages between tabs, approvals, shared notes; PgUp / PgDn or Shift+↑ / ↓ scroll a long message) |
+| Alt+E | task board (shared tasks, claimed files) |
 | Alt+L | notification log (past toasts and agent alerts, incl. ones held back by DND) |
 | Alt+X | send a message to other tabs |
 | Alt+A | change the agent of this tab (restarts it in its current folder) |
@@ -145,6 +146,15 @@ aiparty note get schema  /  aiparty note list  /  aiparty note rm schema
 aiparty wait api                   # block until that tab is idle, needs input or exits (--timeout, default 600 s)
 aiparty messages                   # recent messages (--last N)
 aiparty whoami                     # this tab and workspace
+
+aiparty ask api "which port?"      # ask another agent and print its answer (--timeout, default 110 s)
+aiparty reply 12 "8080"            # answer question #12
+aiparty task add "write the client" --after 1 --for web     # the shared task board (saved)
+aiparty task list  /  claim [3]  /  done 3 "<result>"  /  show 3  /  release 3  /  rm 3  /  clear
+aiparty claim src/ui "tests/*.rs" --for "new header"        # say which files you are editing
+aiparty claims  /  aiparty unclaim src/ui  /  aiparty unclaim --all
+aiparty diff web --stat            # another tab's changes
+aiparty role "reviewer, doesn't edit"                       # what this tab is for
 ```
 
 Also: `aiparty tabs --json`, `aiparty send --no-enter …` (type it without pressing Enter) and `aiparty note set key -`
@@ -155,6 +165,31 @@ for 2 s). It also waits while you have text typed in that tab that you haven't s
 with your draft. aiparty checks that Enter was taken (pressing it again if not), and if a message can't be delivered,
 the sender is told. Agents see it as `[aiparty] Message from tab "api" (claude, ~/src/api) — reply with: aiparty send "api" …`.
 For plain shells the header is left out, so `aiparty send 2 "make test"` simply runs the command.
+
+**Questions.** `aiparty ask` waits for the other agent to run `aiparty reply`, and prints the answer. An answer that
+comes after the timeout, or after the asking command was killed, arrives as a message instead. (In a shell tab it is
+only shown on the message board: typed in, the shell would run it.) Asking a shell tab, or a tab that is itself waiting
+for your answer, is refused. Questions and answers need your approval whenever messages do.
+
+**Tasks** (Alt+E). A task can be claimed by one tab only, and not before the tasks it comes `--after` are done.
+`aiparty task claim` without a number takes the next free one. An agent is told about a task meant for it (`--for`) as
+soon as it can start, and whoever added a task is told when it is done. Closing a tab frees its unfinished tasks. In the
+task board you can add tasks (`n`), mark them done (`x`), free them (`u`) and delete them (`d`).
+
+**File claims** are hints, not locks: `aiparty claim` warns when another tab claimed overlapping files, and never stops
+anyone from editing. They end when the tab's process does.
+
+**Roles.** Give a tab a role in the new-tab or rename dialog (Alt+R, Tab), or with `aiparty role`. Other agents see it in
+`aiparty tabs`, and the tab's own agent is told.
+
+**Tabs with their own git worktree.** Fill in *New branch* in the new-tab dialog (Alt+T) and the tab opens in a new git
+worktree on that branch, so agents don't overwrite each other's edits. It starts from the last commit of the chosen
+folder: uncommitted changes there are not taken along. Worktrees are kept in `~/.local/share/aiparty/worktrees`. When
+you close the tab you choose: keep the worktree, merge the branch into the one checked out in the original folder and
+delete the worktree, or delete it without merging (asked again if work would be lost). A merge that would conflict, or
+a worktree with uncommitted changes, is refused and the tab stays. Deleting a workspace keeps its worktrees.
+`aiparty diff <tab>` shows everything such a tab did since it branched off; for other tabs, the uncommitted changes of
+their folder.
 
 **Agents learn about this automatically.** When a tab starts, aiparty briefs the agent: Claude Code gets the briefing
 through `--append-system-prompt`, while Codex, Gemini, Aider and similar agents get it as their first message once
@@ -194,6 +229,10 @@ please regenerate the API client
 
 [[aiparty:KEY tabs]]   [[aiparty:KEY read web 40]]   [[aiparty:KEY note get spec]]   [[aiparty:KEY note list]]
 [[aiparty:KEY messages]]   [[aiparty:KEY whoami]]   [[aiparty:KEY note rm spec]]   [[aiparty:KEY note set spec]] … [[/aiparty]]
+[[aiparty:KEY task list]]   [[aiparty:KEY task show 3]]   [[aiparty:KEY task claim 3]]   [[aiparty:KEY task release 3]]
+[[aiparty:KEY claim src/ui]]   [[aiparty:KEY unclaim src/ui]]   [[aiparty:KEY claims]]
+[[aiparty:KEY ask web]] … [[/aiparty]]   [[aiparty:KEY reply 12]] … [[/aiparty]]
+[[aiparty:KEY task add]] title, then details [[/aiparty]]   [[aiparty:KEY task done 3]] result [[/aiparty]]
 [[aiparty:KEY send all]] … [[/aiparty]]     [[aiparty:KEY send 2,3]] … [[/aiparty]]
 ```
 

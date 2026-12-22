@@ -39,8 +39,16 @@ impl App {
                         messaging::status_name(t.status)
                     };
                     let you = if i == ti { "  ← you" } else { "" };
+                    let role = match t.role.as_str() {
+                        "" => String::new(),
+                        r => format!("  [{r}]"),
+                    };
+                    let branch = match &t.worktree {
+                        Some(w) => format!(" (worktree, branch {})", w.branch),
+                        None => String::new(),
+                    };
                     lines.push(format!(
-                        "{:>3}  {:<w$}  {:<8} {:<12} {}{you}",
+                        "{:>3}  {:<w$}  {:<8} {:<12} {}{branch}{role}{you}",
                         i + 1,
                         shown[i],
                         t.effective_profile(),
@@ -49,7 +57,8 @@ impl App {
                     ));
                     data.push(serde_json::json!({
                         "number": i + 1, "title": t.title, "profile": t.effective_profile(),
-                        "cwd": t.cwd, "status": status, "you": i == ti,
+                        "cwd": t.cwd, "status": status, "you": i == ti, "role": t.role,
+                        "branch": t.worktree.as_ref().map(|w| &w.branch),
                     }));
                 }
                 Response {
@@ -62,12 +71,17 @@ impl App {
                 let ws = &self.workspaces[wi];
                 let t = &ws.tabs[ti];
                 Response::ok(format!(
-                    "tab {} \"{}\" ({}) in workspace \"{}\", folder {}",
+                    "tab {} \"{}\" ({}) in workspace \"{}\", folder {}{}",
                     ti + 1,
                     t.title,
                     t.effective_profile(),
                     ws.name,
-                    tildify(&t.cwd)
+                    tildify(&t.cwd),
+                    if t.role.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", role: {}", t.role)
+                    }
                 ))
             }
             Op::Read { tab, lines } => match resolve(&tab) {
@@ -123,8 +137,13 @@ impl App {
                     .map(|m| {
                         let first = m.body.lines().next().unwrap_or("");
                         let from = m.reply_to.clone().unwrap_or_else(|| "user".into());
+                        let kind = match m.kind {
+                            MsgKind::Plain => String::new(),
+                            MsgKind::Question => "question: ".into(),
+                            MsgKind::Answer(q) => format!("answer to #{q}: "),
+                        };
                         format!(
-                            "#{} {} {from} → {} [{}] {}",
+                            "#{} {} {from} → {} [{}] {kind}{}",
                             m.id,
                             ago(m.created),
                             m.to_label,
@@ -204,6 +223,7 @@ impl App {
                 }
                 Err(e) => Response::err(e),
             },
+            op => return self.handle_collab(wi, ti, op, reply),
         };
         Some(r)
     }

@@ -2,10 +2,12 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
+use crate::collab::{Claim, TaskList};
 use crate::event::TabId;
 use crate::messaging::{Message, MsgState, PendingEnter};
 use crate::notify::NotifyKind;
 use crate::pty::{AgentStatus, PtySession};
+use crate::worktree::Worktree;
 
 pub struct Tab {
     pub id: TabId,
@@ -50,6 +52,10 @@ pub struct Tab {
     /// the background), so typed-in messages would go elsewhere. They wait meanwhile.
     pub away: Option<String>,
     pub away_checked: Option<Instant>,
+    /// What the tab is for, e.g. "reviewer, doesn't edit" (shown to other agents).
+    pub role: String,
+    /// The git worktree made for this tab.
+    pub worktree: Option<Worktree>,
 }
 
 impl Tab {
@@ -109,6 +115,8 @@ impl Tab {
             unseen_output: false,
             away: None,
             away_checked: None,
+            role: String::new(),
+            worktree: None,
         }
     }
 
@@ -127,6 +135,10 @@ pub struct Workspace {
     pub messages: Vec<Message>,
     /// Notes shared by all tabs (`aiparty note …`).
     pub notes: BTreeMap<String, String>,
+    /// The shared task board (`aiparty task …`).
+    pub tasks: TaskList,
+    /// Files tabs said they are working on (`aiparty claim …`).
+    pub claims: Vec<Claim>,
     /// Require approval for agent messages: None = use the global setting.
     pub approval: Option<bool>,
     /// Tabs have been spawned. Restored workspaces start lazily, when first opened.
@@ -154,6 +166,8 @@ impl Workspace {
             created_at: now_unix(),
             messages: vec![],
             notes: BTreeMap::new(),
+            tasks: TaskList::default(),
+            claims: vec![],
             approval: None,
             started: true,
             panes: vec![],

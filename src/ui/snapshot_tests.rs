@@ -21,6 +21,7 @@ use crate::ui::manager::ManagerState;
 use crate::ui::overview::OverviewState;
 use crate::ui::palette::PaletteState;
 use crate::ui::settings::SettingsState;
+use crate::ui::tasks::TasksState;
 
 const DIR: &str = "/srv/project";
 
@@ -192,6 +193,7 @@ fn message_board() {
         created: crate::model::now_unix(),
         state: MsgState::AwaitingApproval,
         raw: false,
+        kind: Default::default(),
         warned: false,
     });
     let s = BoardState::new(&app);
@@ -281,6 +283,59 @@ fn toasts_stack_and_count() {
 }
 
 /// The bottom row of the screen.
+fn close_state(tab: crate::event::TabId) -> crate::ui::dialogs::CloseWorktreeState {
+    crate::ui::dialogs::CloseWorktreeState {
+        tab,
+        title: "feat/login".into(),
+        branch: "feat/login".into(),
+        pending: Ok(crate::worktree::Pending {
+            uncommitted: 2,
+            commits: 1,
+            into: "main".into(),
+        }),
+        others: 0,
+        selected: 1,
+    }
+}
+
+#[test]
+fn close_worktree_dialog() {
+    let mut app = demo(100, 20);
+    let tab = app.workspaces[0].tabs[0].id;
+    app.modes.push(Mode::CloseWorktree(close_state(tab)));
+    insta::assert_snapshot!(screen(&app));
+}
+
+#[test]
+fn task_board() {
+    use crate::collab::{Claim, Who};
+    let mut app = demo(110, 20);
+    let who = |app: &App, i: usize| Who {
+        tab: Some(app.workspaces[0].tabs[i].id),
+        name: app.workspaces[0].tabs[i].title.clone(),
+    };
+    let (planner, coder) = (who(&app, 0), who(&app, 1));
+    let ws = &mut app.workspaces[0];
+    let t = &mut ws.tasks;
+    t.add("agree on the schema", "", vec![], None, planner.clone()).unwrap();
+    t.add("write the migration", "Keep old rows.", vec![1], None, planner.clone())
+        .unwrap();
+    t.add("review it", "", vec![2], Some(planner.clone()), planner.clone())
+        .unwrap();
+    t.claim(Some(1), planner.clone()).unwrap();
+    t.done(1, planner.tab, "see note schema").unwrap();
+    t.claim(Some(2), coder.clone()).unwrap();
+    ws.claims.push(Claim {
+        tab: coder.tab.unwrap(),
+        path: "/srv/project/migrations".into(),
+        tree: true,
+        reason: "new column".into(),
+        created: crate::model::now_unix(),
+    });
+    app.modes.push(Mode::Tasks(TasksState::default()));
+    insta::assert_snapshot!(screen(&app));
+}
+
 fn status_bar(app: &App) -> String {
     screen(app).lines().last().unwrap_or_default().to_string()
 }
@@ -301,7 +356,7 @@ fn status_bar_shows_the_keys_of_every_overlay() {
         Mode::NewTab(NewTabState::new(std::path::Path::new(DIR))),
         Mode::WorkspaceForm(WorkspaceFormState::new(&app)),
         Mode::DirPicker(DirPickerState::new("/")),
-        Mode::Rename(RenameState::new(tab, "planner")),
+        Mode::Rename(RenameState::new(tab, "planner", "")),
         Mode::Confirm(ConfirmState::new(
             "Close tab",
             "Close?".into(),
@@ -309,6 +364,8 @@ fn status_bar_shows_the_keys_of_every_overlay() {
         )),
         Mode::ProfileEditor(ProfileEditorState::new(Some(0), &profile)),
         Mode::Board(BoardState::new(&app)),
+        Mode::Tasks(TasksState::default()),
+        Mode::CloseWorktree(close_state(tab)),
         Mode::Compose(ComposeState::new(&app)),
         Mode::ChangeAgent(ChangeAgentState::new(&app, tab, "claude")),
         Mode::Overview(OverviewState::new(&app)),

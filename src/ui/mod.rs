@@ -12,6 +12,7 @@ pub mod palette;
 pub mod settings;
 pub mod statusbar;
 pub mod tabbar;
+pub mod tasks;
 pub mod terminal_view;
 pub mod toast;
 
@@ -204,6 +205,8 @@ pub fn mode_hints(app: &App, mode: &Mode) -> Vec<Hint> {
         Mode::Confirm(s) => dialogs::confirm_hints(s),
         Mode::ProfileEditor(s) => dialogs::profile_editor_hints(s),
         Mode::Board(s) => board::hints(app, s),
+        Mode::Tasks(s) => tasks::hints(app, s),
+        Mode::CloseWorktree(_) => dialogs::close_worktree_hints(),
         Mode::Compose(s) => dialogs::compose_hints(s),
         Mode::Overview(s) => overview::hints(app, s),
         Mode::Notifications(s) => notifications::hints(app, s),
@@ -333,6 +336,8 @@ pub fn render(f: &mut Frame, app: &App) {
             Mode::Confirm(s) => dialogs::render_confirm(f, app, s),
             Mode::ProfileEditor(s) => dialogs::render_profile_editor(f, app, s),
             Mode::Board(s) => board::render(f, app, s),
+            Mode::Tasks(s) => tasks::render(f, app, s),
+            Mode::CloseWorktree(s) => dialogs::render_close_worktree(f, app, s),
             Mode::Compose(s) => dialogs::render_compose(f, app, s),
             Mode::ChangeAgent(s) => dialogs::render_change_agent(f, app, s),
             Mode::Overview(s) => overview::render(f, app, s),
