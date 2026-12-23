@@ -73,7 +73,7 @@ struct Tab { id: TabId /* u64 */, title, custom_title, profile, cwd: PathBuf, se
              status: AgentStatus, detected: Option<String> /* agent started by hand in a shell */, … }
 enum AgentStatus { Starting, Working, Idle, NeedsInput, Exited(i32) }
 struct AgentProfile { name, command, args, env, icon, idle_patterns: Vec<String> /* compiled once, cached */,
-                      notify, briefing: Option<BriefingMode>, briefing_args, message_header: Option<bool>, sandboxed }
+                      notify, briefing: Option<BriefingMode>, briefing_args, resume_args, message_header: Option<bool>, sandboxed }
 ```
 
 Overlays are a stack of `Mode`s (Manager, Overview, Settings, Palette, Help, Board, NewTab, WorkspaceForm, DirPicker,
@@ -184,6 +184,8 @@ Rename, Confirm, ProfileEditor, Compose, ChangeAgent); the last one receives inp
 | Alt+A | Change the agent of the current tab (restarts it) |
 | Alt+B | Message board (messages between tabs, notes) |
 | Alt+X | Send a message to other tabs |
+| Alt+Y | Approval inbox: answer waiting agents in all workspaces (`src/ui/inbox.rs`) |
+| Alt+G | Diff viewer: the tab's changes, with review comments for its agent (`src/diff.rs`, `src/ui/diff.rs`) |
 | Alt+N | Jump to the next tab that needs input |
 | Alt+Esc (or Alt+I) | Toggle passthrough mode |
 | Alt+PgUp / PgDn | Scroll back / forward (scrollback mode) |
@@ -196,7 +198,7 @@ Rename, Confirm, ProfileEditor, Compose, ChangeAgent); the last one receives inp
 | Alt+? (or Alt+/) | Help |
 | Alt+Q | Quit (confirms; saves state) |
 
-Defaults live in `Action::default_keys` (`src/action.rs`). Restart tab, New/Edit workspace, Brief agent and Send test notification have no default chord and are reached through the palette.
+Defaults live in `Action::default_keys` (`src/action.rs`). Restart tab (also with a new conversation), New/Edit workspace, Brief agent and Send test notification have no default chord and are reached through the palette.
 
 Inside overlays: arrows or `hjkl`, Enter, Esc, Tab/Shift+Tab between fields. No action requires a mouse, but the mouse works where it is natural: the tab bar (click, drag to reorder, middle-click to close, wheel), panes (select, wheel, click to focus a split pane), toasts (click opens their tab) and the overview (hover, click, wheel).
 
@@ -249,9 +251,9 @@ Terminal caveat: the app turns on the kitty keyboard protocol (`PushKeyboardEnha
   command = "claude"
   icon = "✻"
   idle_patterns = ['Do you want to']
-  # also: args, env, notify, briefing ("args" | "first-message" | "none"), briefing_args, message_header, sandboxed
+  # also: args, env, notify, briefing ("args" | "first-message" | "none"), briefing_args, resume_args, message_header, sandboxed
   ```
-- `~/.local/share/aiparty/state.json`: workspaces (name, root, created, notes, approval override) and tabs (title, profile, cwd, order, active indices). This is saved on every structural change (debounced) and on quit. At startup, workspaces are restored and their tabs are respawned. This is a restart, not a reattach, until daemon mode exists (see the ideas section).
+- `~/.local/share/aiparty/state.json`: workspaces (name, root, created, notes, approval override) and tabs (title, profile, cwd, order, active indices, conversation). This is saved on every structural change (debounced) and on quit. At startup, workspaces are restored and their tabs are respawned. This is a restart, not a reattach, until daemon mode exists (see the ideas section), but Claude Code tabs continue their conversation: its id comes from `~/.claude/sessions/<pid>.json` (`src/claude_sessions.rs`). Claude Code reuses the system prompt recorded when the conversation began, so the tab keeps its bridge key, and the blocks that ran already are saved so that the reprinted ones don't run again.
 - `~/.local/state/aiparty/aiparty.log`: tracing output.
 
 ## 7. Project Structure

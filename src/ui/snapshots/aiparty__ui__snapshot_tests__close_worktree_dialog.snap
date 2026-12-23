@@ -15,10 +15,10 @@ expression: screen(&app)
 │             │  Delete the worktree without merging                                 │             │
 │             │                                                                      │             │
 │             │                                                                      │             │
-│             │ ↑↓ choose  Enter close the tab  Esc cancel                           │             │
+│             │ ↑↓ choose  Enter close the tab  v view the changes  Esc cancel       │             │
 │             ╰──────────────────────────────────────────────────────────────────────╯             │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- CLOSE                                                   ↑↓ choose  Enter close the tab  Esc cancel
+ CLOSE                               ↑↓ choose  Enter close the tab  v view the changes  Esc cancel

@@ -81,13 +81,15 @@ The screenshots come from a scripted session of the real binary (`make screensho
 | Alt+T / Alt+W / Alt+R | new / close / rename tab (and set its role) |
 | Alt+K | stop this tab's process (the tab stays; Enter starts it again) |
 | Alt+M | workspace manager (`n` new, `e` edit name + root folder, `d` delete, `s` stop/start its processes, `/` filter) |
-| Alt+O | overview: live thumbnails of every tab (Enter opens, Tab / Shift+Tab jump to the next / previous tab needing you, Space marks tabs to open side by side, `z` zoom, `x` message, `r` restart, `d` close, `w` this workspace / all, `s` sort by urgency, `/` filter) |
+| Alt+O | overview: live thumbnails of every tab (Enter opens, Tab / Shift+Tab jump to the next / previous tab needing you, Space marks tabs to open side by side, `z` zoom, `x` message, `g` changes, `r` restart, `d` close, `w` this workspace / all, `s` sort by urgency, `/` filter) |
 | Alt+V / Alt+Shift+V | split view: show another tab beside this one / take this one out |
 | Alt+J / Alt+Z | split view: focus the next pane / zoom the focused one |
 | Alt+P | command palette (actions, workspaces, tabs, themes) |
 | Alt+N | jump to the next tab that needs input |
+| Alt+Y | approval inbox: answer every waiting agent from one screen |
 | Alt+B | message board (messages between tabs, approvals, shared notes; PgUp / PgDn or Shift+↑ / ↓ scroll a long message) |
 | Alt+E | task board (shared tasks, claimed files) |
+| Alt+G | changes of this tab: a diff viewer, with comments you can send to its agent |
 | Alt+L | notification log (past toasts and agent alerts, incl. ones held back by DND) |
 | Alt+X | send a message to other tabs |
 | Alt+A | change the agent of this tab (restarts it in its current folder) |
@@ -114,8 +116,15 @@ doing and for how long, and the keys that work right now: in a split view, in sc
 the start screen, and in every dialog (the same keys as the dialog's own footer). Dialogs never cover it, and on a
 narrow screen the tab details give way before the two most important keys do.
 
-An exited or stopped tab restarts when you press Enter in it. *Restart tab*, *New workspace*, *Edit workspace* and *Brief this
-agent* have no default key; run them from the palette or bind them in Settings → Keybindings.
+An exited or stopped tab restarts when you press Enter in it. *Restart tab*, *Restart tab with a new conversation*, *New
+workspace*, *Edit workspace* and *Brief this agent* have no default key; run them from the palette or bind them in
+Settings → Keybindings.
+
+**Conversations continue.** aiparty remembers which conversation each Claude Code tab shows (also after `/clear`) and
+continues it when the tab starts again: after quitting aiparty, stopping the tab or restarting it. Use *Restart tab with
+a new conversation* to begin a new one. If a conversation can't be continued, because it was deleted or never used, a new
+one starts and a toast says so. A continued tab starts in the folder the conversation belongs to. Other agents start a
+new conversation, and so does an agent you started by hand in a shell tab.
 
 If Alt doesn't work on macOS, enable "Option sends Esc+" in your terminal. The kitty keyboard protocol is used when
 the terminal supports it.
@@ -191,6 +200,13 @@ a worktree with uncommitted changes, is refused and the tab stays. Deleting a wo
 `aiparty diff <tab>` shows everything such a tab did since it branched off; for other tabs, the uncommitted changes of
 their folder.
 
+**Reviewing a tab's work** (Alt+G, `g` in the overview, or `v` when closing a worktree tab). Files are on the left, the
+diff on the right (one at a time on a narrow screen; ← → or Tab switch). `n` / `N` go to the next / previous hunk, also
+into the next file, and `/` filters the files. `c` comments on the selected line; comments collect until `s` sends them
+to the tab's agent as one message, which waits until the agent is idle. `r` reloads the diff and keeps your comments. As
+with `aiparty diff`, a worktree tab shows everything since it branched off, other tabs the uncommitted changes of their
+folder, which may include the work of other tabs there.
+
 **Agents learn about this automatically.** When a tab starts, aiparty briefs the agent: Claude Code gets the briefing
 through `--append-system-prompt`, while Codex, Gemini, Aider and similar agents get it as their first message once
 they're idle. Each profile can change this (Settings → Agent profiles → briefing mode / args / header), and
@@ -261,6 +277,12 @@ click opens it; waiting and crashed tabs go first), or else who has been working
 it worked for at least 30 s. All of this can be toggled in **Settings → Notifications**, and each agent profile can
 opt out with `notify = false`.
 
+**Approval inbox** (Alt+Y). Lists every agent that waits for you, in all workspaces, longest wait first, with the live
+screen of the selected one. Digits, `y`, `n`, the arrows and Enter go to that agent, and `x` sends it Esc (Esc itself
+closes the inbox). Once it is answered, the next one is shown. Tab / Shift+Tab change agent and `o` opens its tab. A key
+is sent only while the agent still shows the prompt you see, and a prompt that just appeared takes no keys for half a
+second, so a second key press never answers the next question.
+
 ## Config
 
 `~/.config/aiparty/config.toml` (written with defaults on first run, and edited by the Settings screen):
@@ -285,7 +307,7 @@ notify = true
 ```
 
 Other tables are `[general]` (default shell and folder, session restore, scrollback), `[appearance]` (border style,
-ASCII icons, `show_logo`, status bar, popup dimming, `flash_attention`, `terminal_title`) and `[messaging]`; profiles also take `args`, `env`, `briefing`, `briefing_args`,
+ASCII icons, `show_logo`, status bar, popup dimming, `flash_attention`, `terminal_title`) and `[messaging]`; profiles also take `args`, `env`, `briefing`, `briefing_args`, `resume_args`,
 `message_header` and `sandboxed`. Everything is editable in the Settings screen (Alt+S), which is the easiest way to
 discover the options.
 

@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::model::Conversation;
+
 fn sessions_dir() -> Option<PathBuf> {
     let base = match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
         Some(d) => PathBuf::from(d),
@@ -20,6 +22,26 @@ fn sessions_dir() -> Option<PathBuf> {
 
 fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+/// The conversation claude process `pid` shows: its id and the folder it
+/// belongs to. None if it is parked (this file then names another one).
+pub fn conversation(pid: u32) -> Option<Conversation> {
+    conversation_from(pid, &read_json(&sessions_dir()?.join(format!("{pid}.json")))?)
+}
+
+fn conversation_from(pid: u32, front: &Value) -> Option<Conversation> {
+    if front.get("pid").and_then(Value::as_u64) != Some(pid as u64) || front.get("parkedJobId").is_some() {
+        return None;
+    }
+    let id = front.get("sessionId")?.as_str()?;
+    // It ends up on a command line: never something that reads as an option.
+    let plain = id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    plain.then(|| Conversation {
+        id: id.to_string(),
+        cwd: PathBuf::from(front.get("cwd").and_then(Value::as_str).unwrap_or_default()),
+    })
 }
 
 /// Why the claude process `pid` isn't showing its own conversation (so input
@@ -65,6 +87,18 @@ fn away_from(pid: u32, front: &Value, workers: &[Value]) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn conversation_is_the_one_on_screen() {
+        let front = json!({"pid": 7, "sessionId": "0f01-ab", "cwd": "/src"});
+        let c = conversation_from(7, &front).unwrap();
+        assert_eq!((c.id.as_str(), c.cwd.to_str()), ("0f01-ab", Some("/src")));
+        assert_eq!(conversation_from(8, &front), None);
+        let parked = json!({"pid": 7, "sessionId": "a", "cwd": "/src", "parkedJobId": "x"});
+        assert_eq!(conversation_from(7, &parked), None);
+        let option = json!({"pid": 7, "sessionId": "--evil", "cwd": "/src"});
+        assert_eq!(conversation_from(7, &option), None);
+    }
 
     #[test]
     fn not_parked_is_home() {

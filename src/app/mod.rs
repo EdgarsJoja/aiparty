@@ -18,10 +18,10 @@ use crate::event::{AppEvent, TabId, spawn_input_thread};
 use crate::ipc::{self, Op, Response};
 use crate::keymap::{Keymap, key_to_bytes};
 use crate::messaging::{self, EnterStep, Message, MsgKind, MsgState, PendingEnter, Readiness};
-use crate::model::{Tab, Workspace, ago};
+use crate::model::{Conversation, Tab, Workspace, ago};
 use crate::notify::{Level, Notifier, NotifyKind, Request};
 use crate::persistence::{self, SavedState};
-use crate::pty::status::{StatusInput, detect};
+use crate::pty::status::{StatusInput, detect, prompt_id};
 use crate::pty::{AgentStatus, PtySession, SpawnSpec};
 use crate::theme::Theme;
 use crate::ui::board::{self, BoardState};
@@ -29,8 +29,10 @@ use crate::ui::dialogs::{
     ChangeAgentState, CloseWorktreeState, ComposeState, ConfirmAction, ConfirmState, NewTabState, ProfileEditorState,
     RenameState, WorkspaceFormState,
 };
+use crate::ui::diff::{self, DiffState};
 use crate::ui::dir_picker::{self, DirPickerState};
 use crate::ui::help::HelpState;
+use crate::ui::inbox::{self, InboxState};
 use crate::ui::input::tildify;
 use crate::ui::manager::ManagerState;
 use crate::ui::notifications::{self, NotificationsState};
@@ -72,6 +74,8 @@ pub enum Mode {
     Overview(OverviewState),
     Notifications(NotificationsState),
     Tasks(TasksState),
+    Diff(DiffState),
+    Inbox(InboxState),
     CloseWorktree(CloseWorktreeState),
 }
 
@@ -106,6 +110,9 @@ struct Waiter {
 
 const FRAME: Duration = Duration::from_millis(16);
 const TICK: Duration = Duration::from_millis(100);
+/// A process that fails this soon, without any input, couldn't continue its
+/// conversation. Long enough for many agents starting at once.
+const RESUME_FAILS_WITHIN: Duration = Duration::from_secs(15);
 /// How long the frame flashes when a background tab starts needing you.
 const FLASH: Duration = Duration::from_millis(1200);
 
@@ -135,6 +142,7 @@ pub struct App {
     waiters: Vec<Waiter>,
     askers: Vec<collab::Asker>,
     next_msg_id: u64,
+    next_diff: u64,
     /// Text selected with the mouse in the pane.
     pub selection: Option<Selection>,
     /// Keyboard copy mode, when on.
@@ -201,6 +209,7 @@ impl App {
             waiters: vec![],
             askers: vec![],
             next_msg_id: 0,
+            next_diff: 0,
             selection: None,
             copy: None,
             flash_since: None,
@@ -233,6 +242,11 @@ impl App {
                     tab.custom_title = st.custom_title;
                     tab.role = st.role;
                     tab.worktree = st.worktree;
+                    if let Some(c) = st.conversation {
+                        tab.conversation = Some(Conversation { id: c.id, cwd: c.cwd });
+                        tab.bridge_key = c.bridge_key;
+                        tab.bridge_seen = c.blocks_done.into_iter().collect();
+                    }
                     if st.stopped {
                         tab.status = AgentStatus::Stopped;
                     }
@@ -323,6 +337,7 @@ impl App {
             waiters: vec![],
             askers: vec![],
             next_msg_id: 0,
+            next_diff: 0,
             selection: None,
             copy: None,
             flash_since: None,
@@ -335,6 +350,12 @@ impl App {
         };
         app.compute_pane();
         app
+    }
+
+    /// Press a key (tests).
+    #[cfg(test)]
+    pub fn press(&mut self, code: KeyCode) {
+        self.on_key(KeyEvent::from(code));
     }
 
     /// Add a tab that runs nothing (tests).
@@ -573,8 +594,24 @@ impl App {
         tab.seen_cwd = None;
         tab.away = None;
         tab.away_checked = None;
-        tab.bridge_seen.clear();
-        tab.bridge_key = messaging::new_bridge_key();
+        // Continue the tab's conversation, if its agent can.
+        let conversation = tab.conversation.take().filter(|c| !tab.start_fresh && c.cwd.is_dir());
+        let resume = conversation.as_ref().and_then(|c| profile.as_ref()?.resume_args(&c.id));
+        tab.start_fresh = false;
+        tab.resumed = resume.is_some();
+        if let (Some(c), Some(resume)) = (conversation, resume) {
+            args.extend(resume);
+            tab.cwd = c.cwd.clone();
+            tab.conversation = Some(c);
+            // The agent goes on using the key it was told when the conversation
+            // began, and prints the blocks that ran already again.
+        } else {
+            tab.bridge_seen.clear();
+            tab.bridge_key = String::new();
+        }
+        if tab.bridge_key.is_empty() {
+            tab.bridge_key = messaging::new_bridge_key();
+        }
         if self.socket.is_some() {
             env.insert(ipc::ENV_BRIDGE_KEY.to_string(), tab.bridge_key.clone());
         }
@@ -583,6 +620,8 @@ impl App {
             let text = briefing_for(p, ws_name, tab);
             match p.briefing_mode() {
                 BriefingMode::Args => args.extend(messaging::expand_args(&p.briefing_args(), &text)),
+                // A continued conversation starts with it.
+                BriefingMode::FirstMessage if tab.resumed => {}
                 BriefingMode::FirstMessage => {
                     tab.briefing_pending = Some(format!("{text}{}", messaging::FIRST_MESSAGE_SUFFIX))
                 }
@@ -711,6 +750,12 @@ impl App {
         let Some(ti) = self.workspaces[ws].active().map(|_| self.workspaces[ws].active_tab) else {
             return;
         };
+        self.restart_tab(ws, ti);
+    }
+
+    /// Restart a tab without its conversation.
+    pub fn restart_fresh(&mut self, ws: usize, ti: usize) {
+        self.workspaces[ws].tabs[ti].start_fresh = true;
         self.restart_tab(ws, ti);
     }
 
@@ -984,7 +1029,10 @@ impl App {
                         self.workspaces[wi].tabs[ti].unseen_output = true;
                     }
                     if self.is_visible(wi, ti)
-                        || matches!(self.modes.last(), Some(Mode::Manager(_) | Mode::Overview(_)))
+                        || matches!(
+                            self.modes.last(),
+                            Some(Mode::Manager(_) | Mode::Overview(_) | Mode::Inbox(_))
+                        )
                     {
                         self.dirty = true;
                     }
@@ -997,6 +1045,7 @@ impl App {
                 }
             }
             AppEvent::AnswerLost(tab, answer) => self.on_answer_lost(tab, answer),
+            AppEvent::Diff(request, result) => self.on_diff(request, result),
             AppEvent::Worktree(ev) => self.on_worktree_event(ev),
             AppEvent::Ipc(req, reply) => {
                 if let Some(r) = self.handle_ipc(req, &reply) {
@@ -1014,6 +1063,19 @@ impl App {
         let tab = &mut self.workspaces[wi].tabs[ti];
         // Ignore the late exit of a process this tab already replaced or stopped.
         if tab.status == AgentStatus::Stopped || tab.session.as_ref().is_none_or(|s| !s.child_has_exited()) {
+            return;
+        }
+        // It couldn't continue the conversation (deleted, or never used).
+        let started = tab.session.as_ref().map(|s| s.started());
+        if code != 0 && tab.is_replaying() && started.is_some_and(|t| t.elapsed() < RESUME_FAILS_WITHIN) {
+            let title = tab.title.clone();
+            self.restart_fresh(wi, ti);
+            self.notifier.toast(
+                &format!("{title} started a new conversation"),
+                "the last one could not be continued",
+                Level::Warning,
+            );
+            self.dirty = true;
             return;
         }
         if let Some(s) = &mut tab.session {
@@ -1056,6 +1118,11 @@ impl App {
 
         let active_ws = self.active_ws;
         let shown = self.ws().visible_tabs();
+        // The user looks at this one too: no alerts about it.
+        let in_inbox = match self.modes.last() {
+            Some(Mode::Inbox(s)) => s.selected,
+            _ => None,
+        };
         for (wi, ws) in self.workspaces.iter_mut().enumerate() {
             for (ti, tab) in ws.tabs.iter_mut().enumerate() {
                 if tab.session.as_ref().is_some_and(|s| s.scrollback() == 0) {
@@ -1084,11 +1151,15 @@ impl App {
                     previous: old,
                     tail: &tail,
                     patterns,
+                    same_prompt: old == AgentStatus::NeedsInput && tab.prompt == Some(prompt_id(&s.live_screen_text())),
                 });
+                if new == AgentStatus::NeedsInput {
+                    tab.prompt = Some(prompt_id(&s.live_screen_text()));
+                }
                 // A bell while working (it usually comes right after the output
                 // that asks for something) counts once the tab is quiet.
                 let bell = new != AgentStatus::Working && s.take_bell();
-                let visible = wi == active_ws && shown.contains(&ti);
+                let visible = (wi == active_ws && shown.contains(&ti)) || in_inbox == Some(tab.id);
                 let profile_notify = self
                     .cfg
                     .profiles
@@ -1152,6 +1223,12 @@ impl App {
                 },
             );
             changed = true;
+        }
+        if let Some(Mode::Inbox(mut s)) = self.modes.pop_if(|m| matches!(m, Mode::Inbox(_))) {
+            let before = s.selected;
+            inbox::update(self, &mut s);
+            changed |= s.selected != before;
+            self.modes.push(Mode::Inbox(s));
         }
         if flash && self.cfg.appearance.flash_attention && !self.notifier.dnd {
             self.flash_since = Some(now);
@@ -1267,6 +1344,16 @@ impl App {
         tab.draft = messaging::draft_after(tab.draft, key);
     }
 
+    /// Send a key that answers a tab's prompt (from the approval inbox).
+    pub fn answer_prompt(&mut self, id: TabId, key: &KeyEvent) {
+        let Some((wi, ti)) = self.locate(id) else { return };
+        let tab = &mut self.workspaces[wi].tabs[ti];
+        let Some(s) = &tab.session else { return };
+        s.write(&key_to_bytes(key, s.application_cursor()));
+        tab.last_input = Some(Instant::now());
+        tab.attention = false;
+    }
+
     fn on_paste(&mut self, text: &str) {
         if let Some(mode) = self.modes.last_mut() {
             let first_line = text.lines().next().unwrap_or("");
@@ -1292,6 +1379,11 @@ impl App {
                     }
                 }
                 Mode::ChangeAgent(s) => s.filter.insert_str(first_line),
+                Mode::Diff(s) => {
+                    if let Some(i) = s.input() {
+                        i.insert_str(first_line)
+                    }
+                }
                 Mode::ProfileEditor(s) => {
                     if let Some(i) = s.focused_input() {
                         i.insert_str(first_line)
@@ -1340,6 +1432,8 @@ impl App {
             Mode::Overview(s) => overview::handle_key(self, s, key),
             Mode::Notifications(s) => notifications::handle_key(self, s, key),
             Mode::Tasks(s) => tasks::handle_key(self, s, key),
+            Mode::Diff(s) => diff::handle_key(self, s, key),
+            Mode::Inbox(s) => inbox::handle_key(self, s, key),
             Mode::CloseWorktree(s) => dialogs::handle_close_worktree(self, s, key),
         };
         match result {
@@ -1403,6 +1497,12 @@ impl App {
                 self.modes.push(Mode::Rename(st));
             }
             Action::RestartTab => self.restart_active(),
+            Action::RestartFresh => {
+                let (ws, ti) = (self.active_ws, self.ws().active_tab);
+                if self.ws().active().is_some() {
+                    self.restart_fresh(ws, ti);
+                }
+            }
             Action::StopTab => {
                 let Some(tab) = self.ws().active() else { return };
                 let id = tab.id;
@@ -1516,6 +1616,19 @@ impl App {
             Action::Help => self.modes.push(Mode::Help(HelpState::default())),
             Action::MessageBoard => self.modes.push(Mode::Board(BoardState::new(self))),
             Action::TaskBoard => self.modes.push(Mode::Tasks(TasksState::default())),
+            Action::Inbox => {
+                let mut s = InboxState::default();
+                inbox::update(self, &mut s);
+                self.modes.push(Mode::Inbox(s));
+            }
+            Action::Diff => {
+                let Some(id) = self.ws().active().map(|t| t.id) else {
+                    return;
+                };
+                if let Some(m) = self.diff_mode(id) {
+                    self.modes.push(m);
+                }
+            }
             Action::NotificationLog => {
                 self.notifier.unread = 0;
                 self.modes.push(Mode::Notifications(NotificationsState::default()));
@@ -1698,7 +1811,7 @@ impl App {
             tab.detected = None;
             tab.briefed_pid = None;
         }
-        self.restart_tab(wi, ti);
+        self.restart_fresh(wi, ti);
         self.mark_state_dirty();
     }
 
@@ -1726,6 +1839,8 @@ impl App {
             let old = w.root_dir.clone();
             for t in w.tabs.iter_mut().filter(|t| t.cwd == old) {
                 t.cwd = root.clone();
+                // Agents only find a conversation in its own folder.
+                t.start_fresh = true;
             }
         }
         w.name = name.to_string();

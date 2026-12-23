@@ -182,6 +182,10 @@ pub struct AgentProfile {
     /// Args added in `args` briefing mode; `{briefing}` is replaced by the text.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub briefing_args: Vec<String>,
+    /// Args that continue an earlier conversation; `{session}` is replaced by
+    /// its id. Empty = the default for this agent (see `resume_args`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resume_args: Vec<String>,
     /// Prefix delivered messages with "[aiparty] Message from …".
     /// Unset = on for agents, off for plain shells.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -242,6 +246,29 @@ impl AgentProfile {
         }
     }
 
+    /// Args to continue conversation `session`; None if this agent can't, or
+    /// its own args already choose a conversation.
+    pub fn resume_args(&self, session: &str) -> Option<Vec<String>> {
+        const CHOOSES: &[&str] = &["--resume", "-r", "--continue", "-c", "--session-id"];
+        let claude = command_name(&self.command) == "claude";
+        let words = self
+            .command
+            .split_whitespace()
+            .chain(self.args.iter().map(String::as_str));
+        if claude
+            && words
+                .into_iter()
+                .any(|a| CHOOSES.contains(&a.split('=').next().unwrap_or(a)))
+        {
+            return None;
+        }
+        let own = &self.resume_args;
+        if own.is_empty() {
+            return claude.then(|| vec!["--resume".into(), session.into()]);
+        }
+        Some(own.iter().map(|a| a.replace("{session}", session)).collect())
+    }
+
     /// Needs-input patterns; agents without their own get the defaults
     /// (approval and folder-trust prompts), so nothing is typed into them.
     pub fn effective_idle_patterns(&self) -> Vec<String> {
@@ -275,6 +302,7 @@ impl Default for AgentProfile {
             notify: true,
             briefing: None,
             briefing_args: vec![],
+            resume_args: vec![],
             message_header: None,
             sandboxed: false,
         }

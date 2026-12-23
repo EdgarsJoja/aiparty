@@ -60,6 +60,11 @@ impl CloseWorktreeState {
 pub fn handle_close_worktree(app: &mut App, s: &mut CloseWorktreeState, key: KeyEvent) -> ModeResult {
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') => return ModeResult::Close,
+        KeyCode::Char('v') => {
+            if let Some(m) = app.diff_mode(s.tab) {
+                return ModeResult::Push(m);
+            }
+        }
         KeyCode::Up | KeyCode::Char('k') => s.selected = s.selected.saturating_sub(1),
         KeyCode::Down | KeyCode::Char('j') => s.selected = (s.selected + 1).min(2),
         KeyCode::Enter => {
@@ -88,7 +93,12 @@ pub fn handle_close_worktree(app: &mut App, s: &mut CloseWorktreeState, key: Key
 }
 
 pub fn close_worktree_hints() -> Vec<crate::ui::Hint> {
-    crate::ui::hints(&[("↑↓", "choose"), ("Enter", "close the tab"), ("Esc", "cancel")])
+    crate::ui::hints(&[
+        ("↑↓", "choose"),
+        ("Enter", "close the tab"),
+        ("v", "view the changes"),
+        ("Esc", "cancel"),
+    ])
 }
 
 pub fn render_close_worktree(f: &mut Frame, app: &App, s: &CloseWorktreeState) {

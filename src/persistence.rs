@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::collab::TaskList;
-use crate::model::Workspace;
+use crate::model::{Tab, Workspace};
 use crate::pty::AgentStatus;
 use crate::worktree::Worktree;
 
@@ -50,9 +50,35 @@ pub struct SavedTab {
     pub stopped: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<SavedConversation>,
     /// The git worktree made for the tab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<Worktree>,
+}
+
+/// What it takes to continue an agent's conversation.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SavedConversation {
+    pub id: String,
+    pub cwd: PathBuf,
+    /// The agent was told this key at the start of the conversation.
+    pub bridge_key: String,
+    /// Its `[[aiparty …]]` blocks that ran already (it prints them again).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks_done: Vec<u64>,
+}
+
+fn saved_conversation(t: &Tab) -> Option<SavedConversation> {
+    let c = t.conversation.as_ref().filter(|_| !t.start_fresh)?;
+    let mut blocks_done: Vec<u64> = t.bridge_seen.iter().copied().collect();
+    blocks_done.sort_unstable();
+    Some(SavedConversation {
+        id: c.id.clone(),
+        cwd: c.cwd.clone(),
+        bridge_key: t.bridge_key.clone(),
+        blocks_done,
+    })
 }
 
 pub fn state_path() -> Option<PathBuf> {
@@ -91,6 +117,7 @@ pub fn snapshot(workspaces: &[Workspace], active: usize) -> SavedState {
                         cwd: t.cwd.clone(),
                         stopped: t.status == AgentStatus::Stopped,
                         role: t.role.clone(),
+                        conversation: saved_conversation(t),
                         worktree: t.worktree.clone(),
                     })
                     .collect(),
@@ -121,7 +148,26 @@ pub fn save(state: &SavedState) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Tab;
+
+    #[test]
+    fn conversation_is_saved_unless_the_tab_starts_fresh() {
+        let mut w = Workspace::new("api", PathBuf::from("/src"));
+        let mut t = Tab::new(1, "claude", PathBuf::from("/src"));
+        t.conversation = Some(crate::model::Conversation {
+            id: "abc".into(),
+            cwd: "/src".into(),
+        });
+        t.bridge_key = "key".into();
+        t.bridge_seen = [u64::MAX, 2].into();
+        w.tabs.push(t);
+        let json = serde_json::to_string(&snapshot(std::slice::from_ref(&w), 0)).unwrap();
+        let back: SavedState = serde_json::from_str(&json).unwrap();
+        let c = back.workspaces[0].tabs[0].conversation.clone().unwrap();
+        assert_eq!((c.id.as_str(), c.bridge_key.as_str()), ("abc", "key"));
+        assert_eq!(c.blocks_done, [2, u64::MAX]);
+        w.tabs[0].start_fresh = true;
+        assert_eq!(snapshot(&[w], 0).workspaces[0].tabs[0].conversation, None);
+    }
 
     #[test]
     fn snapshot_roundtrip() {
@@ -155,7 +201,7 @@ mod tests {
         assert_eq!(back.workspaces[0].tasks.tasks[0].owner, Some(who(1)));
         assert_eq!(back.workspaces[0].tasks.tasks[0].by, who(0));
         assert!(!back.workspaces[0].tabs[0].stopped && back.workspaces[0].tabs[1].stopped);
-        assert!(!json.contains("\"stopped\":false"));
+        assert!(!json.contains("\"stopped\":false") && !json.contains("conversation"));
         // older state files without notes/approval still load
         let old = r#"{"active_workspace":0,"workspaces":[{"name":"a","root_dir":"/","active_tab":0,"tabs":[]}]}"#;
         let o: SavedState = serde_json::from_str(old).unwrap();

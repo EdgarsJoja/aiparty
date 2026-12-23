@@ -9,6 +9,14 @@ use crate::notify::NotifyKind;
 use crate::pty::{AgentStatus, PtySession};
 use crate::worktree::Worktree;
 
+/// An agent's conversation, which a new process can continue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conversation {
+    pub id: String,
+    /// The folder it was started in (agents look it up there).
+    pub cwd: PathBuf,
+}
+
 pub struct Tab {
     pub id: TabId,
     pub title: String,
@@ -20,6 +28,8 @@ pub struct Tab {
     pub spawn_error: Option<String>,
     pub last_input: Option<Instant>,
     pub working_since: Option<Instant>,
+    /// What the screen said while it waits for input (see `prompt_id`).
+    pub prompt: Option<u64>,
     /// Something happened while the tab wasn't visible.
     pub attention: bool,
     /// The last thing worth telling the user about, and when it happened.
@@ -54,6 +64,12 @@ pub struct Tab {
     pub away_checked: Option<Instant>,
     /// What the tab is for, e.g. "reviewer, doesn't edit" (shown to other agents).
     pub role: String,
+    /// The agent's conversation, continued when the tab starts again.
+    pub conversation: Option<Conversation>,
+    /// The next start begins a new conversation.
+    pub start_fresh: bool,
+    /// The running process continues an earlier conversation.
+    pub resumed: bool,
     /// The git worktree made for this tab.
     pub worktree: Option<Worktree>,
 }
@@ -98,6 +114,7 @@ impl Tab {
             spawn_error: None,
             last_input: None,
             working_since: None,
+            prompt: None,
             attention: false,
             last_event: None,
             briefing_pending: None,
@@ -116,8 +133,21 @@ impl Tab {
             away: None,
             away_checked: None,
             role: String::new(),
+            conversation: None,
+            start_fresh: false,
+            resumed: false,
             worktree: None,
         }
+    }
+
+    /// A continued conversation got no input yet: all it printed is old.
+    pub fn is_replaying(&self) -> bool {
+        let since_start = |t: Option<Instant>| {
+            self.session
+                .as_ref()
+                .is_some_and(|s| t.is_some_and(|t| t >= s.started()))
+        };
+        self.resumed && !since_start(self.last_input) && !since_start(self.last_delivery)
     }
 
     pub fn is_running(&self) -> bool {

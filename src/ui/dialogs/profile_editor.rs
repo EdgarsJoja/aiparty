@@ -137,6 +137,7 @@ pub fn handle_profile_editor(app: &mut App, s: &mut ProfileEditorState, key: Key
                 env: base.env,
                 briefing: s.briefing,
                 briefing_args: s.fields[5].value.split_whitespace().map(String::from).collect(),
+                resume_args: base.resume_args,
                 message_header: s.message_header,
                 sandboxed: s.sandboxed,
             };

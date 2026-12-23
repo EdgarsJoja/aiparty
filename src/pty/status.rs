@@ -33,6 +33,24 @@ pub struct StatusInput<'a> {
     pub previous: AgentStatus,
     pub tail: &'a str,
     pub patterns: &'a [Regex],
+    /// The screen still says what it did when the agent began to wait.
+    pub same_prompt: bool,
+}
+
+/// Identifies what a screen says, whatever its animations do: agents blink a
+/// bullet, or move a cursor, at the start of a line while they wait.
+pub fn prompt_id(screen: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let marks = |c: char| "●○⏺◐◓◑◒✢✳✶✻✽·❯›".contains(c) || ('\u{2800}'..='\u{28ff}').contains(&c);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for l in screen.lines() {
+        let l = l.trim();
+        let l = l.strip_prefix(marks).unwrap_or(l).trim_start();
+        if !l.is_empty() {
+            l.hash(&mut h);
+        }
+    }
+    h.finish()
 }
 
 pub fn detect(i: &StatusInput) -> AgentStatus {
@@ -52,7 +70,9 @@ pub fn detect(i: &StatusInput) -> AgentStatus {
         .map(|inp| last_out >= inp && last_out.saturating_duration_since(inp) < ECHO_WINDOW)
         .unwrap_or(false);
     let settled = i.now.saturating_duration_since(last_out) >= SETTLE;
-    if settled && i.patterns.iter().any(|re| re.is_match(i.tail)) {
+    // An animation next to a prompt is no sign of work.
+    let waits_on = i.previous == AgentStatus::NeedsInput && i.same_prompt;
+    if (settled || waits_on) && i.patterns.iter().any(|re| re.is_match(i.tail)) {
         return AgentStatus::NeedsInput;
     }
     if recent && !is_echo {
@@ -84,7 +104,29 @@ mod tests {
             previous: prev,
             tail,
             patterns: pats,
+            same_prompt: false,
         }
+    }
+
+    #[test]
+    fn a_blinking_prompt_still_waits() {
+        let blink = |mark: &str| format!("{mark} Bash(rm x)\n\n Do you want to?\n ❯ 1. Yes\n   2. No");
+        assert_eq!(prompt_id(&blink("●")), prompt_id(&blink(" ")));
+        assert_ne!(prompt_id(&blink("●")), prompt_id(&blink("●").replace("rm x", "rm y")));
+
+        let now = Instant::now() + Duration::from_secs(10);
+        let pats = [Regex::new("Do you want").unwrap()];
+        let just_now = Some(now - Duration::from_millis(50));
+        let blinked = StatusInput {
+            same_prompt: true,
+            ..input(now, just_now, None, AgentStatus::NeedsInput, "Do you want to?", &pats)
+        };
+        assert_eq!(detect(&blinked), AgentStatus::NeedsInput);
+        let went_on = StatusInput {
+            same_prompt: false,
+            ..blinked
+        };
+        assert_eq!(detect(&went_on), AgentStatus::Working);
     }
 
     #[test]

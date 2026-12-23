@@ -19,6 +19,8 @@ pub enum AppEvent {
     Git(std::path::PathBuf, Option<crate::git::GitInfo>),
     /// An answer whose `aiparty ask` was gone when it came (the asking tab, the answer).
     AnswerLost(TabId, String),
+    /// The changes for the diff viewer that made this request.
+    Diff(u64, Result<crate::diff::Changes, String>),
     /// A git worktree operation finished.
     Worktree(WorktreeEvent),
 }

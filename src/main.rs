@@ -7,6 +7,7 @@ mod cli;
 mod clipboard;
 mod collab;
 mod config;
+mod diff;
 mod event;
 mod fuzzy;
 mod git;

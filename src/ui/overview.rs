@@ -433,6 +433,11 @@ pub fn handle_key(app: &mut App, s: &mut OverviewState, key: KeyEvent) -> ModeRe
                 return ModeResult::Push(Mode::Compose(ComposeState::to_tab(app, it.wi, id)));
             }
         }
+        KeyCode::Char('g') => {
+            if let Some(m) = current.and_then(|it| app.diff_mode(it.id(app))) {
+                return ModeResult::Push(m);
+            }
+        }
         KeyCode::Char('r') => {
             // Only tabs that run: restarting a tab of an unopened workspace would start it alone.
             if let Some(it) = current.filter(|it| app.workspaces[it.wi].started) {
@@ -503,7 +508,7 @@ fn detail(app: &App, it: Item, now: Instant) -> (String, Color) {
 }
 
 /// "5m", "2h", "3d": how long ago, kept short.
-fn short_age(d: Duration) -> String {
+pub(super) fn short_age(d: Duration) -> String {
     let s = d.as_secs();
     match s {
         0..60 => format!("{s}s"),
@@ -679,7 +684,7 @@ pub fn hints(app: &App, s: &OverviewState) -> Vec<crate::ui::Hint> {
         if app.workspaces[it.wi].started {
             v.extend(h(&[("r", "restart")]));
         }
-        v.extend(h(&[("d", "close tab")]));
+        v.extend(h(&[("g", "changes"), ("d", "close tab")]));
     }
     v
 }

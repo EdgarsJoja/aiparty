@@ -2226,3 +2226,197 @@ fn claims_warn_and_worktree_tabs_merge() {
     h.quit();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A stand-in for Claude Code: writes its session file, keeps its conversation
+/// in a file, and prints it again on `--resume`. "block" prints an aiparty block.
+const FAKE_CLAUDE: &str = r#"
+import json, os, sys, uuid
+base = os.environ["CLAUDE_CONFIG_DIR"]
+os.makedirs(base + "/sessions", exist_ok=True)
+resume = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else None
+sid = resume or "c-" + uuid.uuid4().hex[:6]
+log = f"{base}/{sid}.log"
+if resume and not os.path.exists(log):
+    print("No conversation found")
+    sys.exit(1)
+with open(f"{base}/sessions/{os.getpid()}.json", "w") as f:
+    json.dump({"pid": os.getpid(), "sessionId": sid, "cwd": os.getcwd()}, f)
+key = os.environ["AIPARTY_BRIDGE_KEY"]
+if resume:
+    print(open(log).read(), flush=True)
+print(("resumed " if resume else "began ") + sid + " key=" + key + ";", flush=True)
+for line in sys.stdin:
+    if line.strip() == "block":
+        text = f"[[aiparty:{key} note set ran]]\nyes\n[[/aiparty]]\n"
+        open(log, "a").write(text)
+        print(text, flush=True)
+"#;
+
+#[test]
+fn conversation_continues_after_a_restart() {
+    let dir = temp_dir("resume");
+    let Some(()) = python_agent(&dir, "claude", FAKE_CLAUDE, "") else {
+        return;
+    };
+    let home = dir.join("claude-home");
+    let env = [("CLAUDE_CONFIG_DIR", home.to_str().unwrap())];
+    let h = Harness::start_with(&dir, &dir, &[], &env);
+    agent_and_shell(&h, "claude", "began c-");
+    let greeting = |h: &Harness, word: &str| {
+        h.send(ALT_LEFT);
+        h.wait_for(word, 5);
+        let screen = h.screen();
+        let at = screen.rfind(word).unwrap() + word.len();
+        screen[at..].split(';').next().unwrap().to_string()
+    };
+    // The id and the bridge key.
+    let first = greeting(&h, "began ");
+    h.text("block\r");
+    h.send(ALT_RIGHT);
+    let note_is = |h: &Harness, want: &str| {
+        h.text("clear; aiparty note get ran; echo done-$?\r");
+        h.wait_for(want, 5);
+    };
+    std::thread::sleep(Duration::from_millis(1500));
+    note_is(&h, "done-0");
+    h.text("clear; aiparty note rm ran\r");
+    note_is(&h, "done-1");
+    h.quit();
+
+    // Same conversation, same key, and the old block doesn't run again.
+    let h = Harness::start_with(&dir, &dir, &[], &env);
+    h.wait_for("claude", 5);
+    assert_eq!(greeting(&h, "resumed "), first);
+    std::thread::sleep(Duration::from_millis(1500));
+    h.send(ALT_RIGHT);
+    note_is(&h, "done-1");
+    // Asked for a new one: another conversation, another key.
+    h.send(ALT_LEFT);
+    h.send(b"\x1bp");
+    h.text("new conversation");
+    h.send(ENTER);
+    h.wait_for("began c-", 5);
+    h.send(ALT_RIGHT);
+    let second = greeting(&h, "began ");
+    assert_ne!(second, first);
+    std::thread::sleep(Duration::from_millis(1500));
+    h.quit();
+
+    // It was never used, so it can't be continued: a new one starts.
+    let h = Harness::start_with(&dir, &dir, &[], &env);
+    h.wait_for("started a new conversation", 8);
+    // Its tab is the one shown.
+    h.wait_for("began c-", 5);
+    assert!(!h.screen().contains(&second), "{}", h.screen());
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn diff_comments_reach_the_agent() {
+    let dir = temp_dir("diff");
+    let Some(()) = python_agent(&dir, "lossy", LOSSY_AGENT, "") else {
+        return;
+    };
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("a.txt"), "one\ntwo\n").unwrap();
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git").args(args).current_dir(&repo).output();
+        assert!(ok.unwrap().status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-qm",
+        "x",
+    ]);
+    std::fs::write(repo.join("a.txt"), "one\nTWO\n").unwrap();
+    std::fs::write(repo.join("new file.txt"), "fresh\n").unwrap();
+
+    let h = Harness::start_in(&dir, &repo, &[]);
+    agent_and_shell(&h, "lossy", "lossy ready");
+    h.send(ALT_LEFT);
+    h.wait_for("lossy ready", 5);
+    h.send(b"\x1bg");
+    h.wait_for("Changes · lossy", 3);
+    h.wait_for("new file.txt", 5);
+    // The added line, below the removed one.
+    h.text("ljjj");
+    h.text("c");
+    h.text("too loud");
+    h.send(ENTER);
+    h.wait_for("✎ too loud", 3);
+    // Closing asks about it; send it from there.
+    h.send(ESC);
+    h.wait_for("1 comment not sent", 3);
+    h.text("s");
+    h.wait_gone("Changes · lossy", 3);
+    h.wait_for("a.txt:2: too loud", 15);
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Asks twice, taking single keys, and says what it got. Blinks a bullet
+/// while it waits, like Claude Code.
+const ASKING_AGENT: &str = r#"
+import os, select, time, tty
+tty.setraw(0)
+out = lambda s: os.write(1, s.replace("\n", "\r\n").encode())
+time.sleep(1.5)
+for n in (1, 2):
+    out(f"\x1b[2J\x1b[HStep {n}: go on? (y/n)")
+    on = False
+    while not select.select([0], [], [], 0.6)[0]:
+        on = not on
+        out("\x1b7\x1b[5;1H" + ("●" if on else " ") + " editing\x1b8")
+    key = os.read(0, 1).decode()
+    out(f"\nstep {n} got {key!r}\n")
+    time.sleep(0.6)
+out("all answered")
+time.sleep(60)
+"#;
+
+#[test]
+fn inbox_answers_only_the_prompt_on_screen() {
+    let dir = temp_dir("inbox");
+    let Some(()) = python_agent(
+        &dir,
+        "asker",
+        ASKING_AGENT,
+        "idle_patterns = ['\\(y/n\\)\\s+●?\\s*editing']\n",
+    ) else {
+        return;
+    };
+    let h = Harness::start(&dir, &[]);
+    h.send(b"\x1by");
+    h.wait_for("No agent is waiting", 3);
+    h.send(ESC);
+    h.wait_gone("No agent is waiting", 3);
+    agent_and_shell(&h, "asker", " asker ");
+    h.send(b"\x1by");
+    h.wait_for("Step 1: go on?", 8);
+    h.wait_for("1 agent ", 3);
+    std::thread::sleep(Duration::from_millis(700));
+    // The wait isn't started over by every blink.
+    assert!(!h.screen().contains("No agent"), "{}", h.screen());
+    // Pressed three times, it still answers only the first question.
+    h.text("yyy");
+    h.wait_for("Step 2: go on?", 5);
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(h.screen().contains("Step 2: go on?"), "{}", h.screen());
+    h.text("n");
+    // Answered: nothing waits any more, and the inbox stays open.
+    h.wait_for("No agent is waiting", 5);
+    h.send(ESC);
+    h.send(ALT_LEFT);
+    h.wait_for("step 2 got 'n'", 5);
+    h.wait_for("all answered", 5);
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}

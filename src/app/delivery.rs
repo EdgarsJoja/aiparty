@@ -162,13 +162,16 @@ impl App {
                 // scroll and redraw, so a block showing up again says nothing about
                 // whether it was asked again. Agents tag repeats (`… #2`) instead.
                 for b in messaging::parse_bridge_blocks(&s.recent_text(BRIDGE_ROWS), &tab.bridge_key) {
-                    if tab.bridge_seen.insert(b.hash) {
+                    if tab.bridge_seen.insert(b.hash) && !tab.is_replaying() {
                         found.push((wi, tab.id, b));
                     }
                 }
             }
         }
         let changed = !found.is_empty();
+        if changed {
+            self.mark_state_dirty(); // which blocks ran
+        }
         for (wi, tab, b) in found {
             tracing::info!("tab {tab}: bridge request [{}]", b.head);
             let is_send = matches!(b.op, Op::Send { .. } | Op::Reply { .. });
@@ -283,6 +286,7 @@ impl App {
     pub(super) fn check_away(&mut self, now: Instant) -> bool {
         const EVERY: Duration = Duration::from_secs(1);
         let mut changed = false;
+        let mut save = false;
         let mut toasts: Vec<(String, String)> = vec![];
         for ws in self.workspaces.iter_mut() {
             for tab in ws.tabs.iter_mut() {
@@ -291,6 +295,12 @@ impl App {
                     continue;
                 }
                 tab.away_checked = Some(now);
+                // Remember the conversation, to continue it after a restart.
+                let conversation = s.child_pid().and_then(crate::claude_sessions::conversation);
+                if conversation.is_some() && conversation != tab.conversation {
+                    tab.conversation = conversation;
+                    save = true;
+                }
                 // The foreground program (an agent started from a shell), else our child.
                 let fg = s.foreground_command().and_then(|(pid, _)| u32::try_from(pid).ok());
                 let away = [fg, s.child_pid()]
@@ -310,6 +320,9 @@ impl App {
                 tab.away = away;
                 changed = true;
             }
+        }
+        if save {
+            self.mark_state_dirty();
         }
         for (title, why) in toasts {
             self.notifier

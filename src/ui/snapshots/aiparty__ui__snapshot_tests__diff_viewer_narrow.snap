@@ -1,0 +1,18 @@
+---
+source: src/ui/snapshot_tests.rs
+expression: screen(&app)
+---
+ ╭ Changes · planner · since it branched off ───────────────────────╮ 
+╭│ ╭ 3 files ─────────────────────────────────────────────────────╮ │╮
+││ │▌M src/api/users.rs                                      +2 −1│ ││
+││ │ D old.md                                                   −1│ ││
+││ │ R docs/b.md                                                  │ ││
+││ │                                                              │ ││
+││ │                                                              │ ││
+││ │                                                              │ ││
+││ │                                                              │ ││
+││ │                                                              │ ││
+││ ╰──────────────────────────────────────────────────────────────╯ ││
+││ ↑↓ file  → to the diff  Esc close  n/N next / previous hunk …    ││
+╰╰──────────────────────────────────────────────────────────────────╯╯
+ CHANGES                          ↑↓ file  → to the diff  Esc close …

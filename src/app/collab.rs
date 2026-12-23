@@ -38,7 +38,7 @@ pub(super) fn clean_role(role: &str) -> String {
 
 impl App {
     /// An agent runs in the tab: text typed into it is read, not executed.
-    pub(super) fn runs_agent(&self, tab: &Tab) -> bool {
+    pub fn runs_agent(&self, tab: &Tab) -> bool {
         self.cfg
             .profile(tab.effective_profile())
             .is_some_and(|p| p.message_header())
@@ -579,6 +579,39 @@ impl App {
             }
         }
         self.dirty = true;
+    }
+
+    /// The diff viewer for a tab; its changes load in the background.
+    pub fn diff_mode(&mut self, id: TabId) -> Option<Mode> {
+        let (wi, ti) = self.locate(id)?;
+        let mut s = DiffState::new(id, self.workspaces[wi].tabs[ti].title.clone(), 0);
+        self.load_diff(&mut s);
+        Some(Mode::Diff(s))
+    }
+
+    /// (Re)load the changes shown in a diff viewer.
+    pub fn load_diff(&mut self, s: &mut DiffState) {
+        let Some((wi, ti)) = self.locate(s.tab) else { return };
+        let tab = &self.workspaces[wi].tabs[ti];
+        let (dir, wt, tx) = (tab.cwd.clone(), tab.worktree.clone(), self.tx.clone());
+        self.next_diff += 1;
+        s.request = self.next_diff;
+        s.loading = true;
+        let request = s.request;
+        std::thread::spawn(move || {
+            let _ = tx.send(AppEvent::Diff(request, worktree::changes(&dir, wt.as_ref())));
+        });
+    }
+
+    pub(super) fn on_diff(&mut self, request: u64, result: Result<crate::diff::Changes, String>) {
+        let wanted = self.modes.iter_mut().find_map(|m| match m {
+            Mode::Diff(s) if s.request == request => Some(s),
+            _ => None,
+        });
+        if let Some(s) = wanted {
+            s.loaded(result);
+            self.dirty = true;
+        }
     }
 
     /// Merge a tab's branch; the tab closes if that works.

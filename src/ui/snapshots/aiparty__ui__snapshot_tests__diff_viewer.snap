@@ -1,0 +1,24 @@
+---
+source: src/ui/snapshot_tests.rs
+expression: screen(&app)
+---
+ >_ ╭ Changes · planner · since it branched off ───────────────────────────────────────────────────────────────────╮1/2 
+╭ ✻ │ ╭ 3 files ─────────────────────────╮╭ src/api/users.rs +2 −1 ──────────────────────────────────────────────╮ │───╮
+│   │ │▌M src/api/users.rs       +2 −1 ✎1││           @@ -40,4 +40,5 @@ impl Users {                             │ │   │
+│   │ │ D old.md                       −1││  40  40       fn find(&self, id: Uuid) -> Option<User> {             │ │   │
+│   │ │ R docs/b.md                      ││  41     -         self.all.get(id)                                   │ │   │
+│   │ │                                  ││▌     41✎+         // A long line is cut, unless it is the selected on│ │   │
+│   │ │                                  ││           e: then all of it is shown, however long it is.            │ │   │
+│   │ │                                  ││           ✎ too chatty                                               │ │   │
+│   │ │                                  ││      42 +         self.all.get(&id)                                  │ │   │
+│   │ │                                  ││  42  43       }                                                      │ │   │
+│   │ │                                  ││  43  44   }                                                          │ │   │
+│   │ │                                  ││                                                                      │ │   │
+│   │ │                                  ││                                                                      │ │   │
+│   │ │                                  ││                                                                      │ │   │
+│   │ │                                  ││                                                                      │ │   │
+│   │ │                                  ││                                                                      │ │   │
+│   │ ╰──────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────╯ │   │
+│   │ ↑↓ line  c comment  s send 1  Esc close  n/N next / previous hunk  ← files  / filter  r reload               │   │
+╰───╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────╯───╯
+ CHANGES                 ↑↓ line  c comment  s send 1  Esc close  n/N next / previous hunk  ← files  / filter  r reload

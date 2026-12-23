@@ -16,6 +16,7 @@ use crate::model::Workspace;
 use crate::pty::AgentStatus;
 use crate::ui::board::BoardState;
 use crate::ui::dialogs::{ConfirmAction, ConfirmState, NewTabState};
+use crate::ui::diff::DiffState;
 use crate::ui::help::HelpState;
 use crate::ui::manager::ManagerState;
 use crate::ui::overview::OverviewState;
@@ -505,4 +506,57 @@ fn headline_when_nothing_needs_you() {
     assert_eq!(head(&app), "all idle");
     app.workspaces[0].tabs[0].status = AgentStatus::NeedsInput;
     assert_eq!(head(&app), "nothing else needs you");
+}
+
+#[test]
+fn diff_viewer() {
+    let out = "diff --git a/src/api/users.rs b/src/api/users.rs\n--- a/src/api/users.rs\n+++ b/src/api/users.rs\n\
+               @@ -40,4 +40,5 @@ impl Users {\n     fn find(&self, id: Uuid) -> Option<User> {\n-        self.all.get(id)\n\
+               +        // A long line is cut, unless it is the selected one: then all of it is shown, however long it is.\n\
+               +        self.all.get(&id)\n     }\n }\n\
+               diff --git a/old.md b/old.md\ndeleted file mode 100644\n--- a/old.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\n\
+               diff --git a/docs/a.md b/docs/b.md\nsimilarity index 100%\nrename from docs/a.md\nrename to docs/b.md\n";
+    let open = |w, h| {
+        let mut app = demo(w, h);
+        let mut s = DiffState::new(app.workspaces[0].tabs[0].id, "planner".into(), 1);
+        s.loaded(Ok(crate::diff::Changes {
+            files: crate::diff::parse(out),
+            since: "since it branched off".into(),
+        }));
+        app.modes.push(Mode::Diff(s));
+        app
+    };
+    let press = |app: &mut App, keys: &str| {
+        for c in keys.chars() {
+            let code = match c {
+                '\n' => ratatui::crossterm::event::KeyCode::Enter,
+                c => ratatui::crossterm::event::KeyCode::Char(c),
+            };
+            app.press(code);
+        }
+    };
+    let mut app = open(120, 20);
+    press(&mut app, "ljjjctoo chatty\n");
+    insta::assert_snapshot!(screen(&app));
+    // One column at a time.
+    let mut app = open(70, 14);
+    insta::assert_snapshot!("diff_viewer_narrow", screen(&app));
+    press(&mut app, "l");
+    assert!(screen(&app).contains("fn find"), "{}", screen(&app));
+}
+
+#[test]
+fn approval_inbox() {
+    use std::time::{Duration, Instant};
+    let mut app = demo(100, 16);
+    let ago = |secs| Instant::now().checked_sub(Duration::from_secs(secs));
+    app.workspaces[0].tabs[2].last_event = ago(65).map(|t| (crate::notify::NotifyKind::NeedsInput, t));
+    app.workspaces[1].tabs[0].last_event = ago(605).map(|t| (crate::notify::NotifyKind::NeedsInput, t));
+    app.do_action(crate::action::Action::Inbox);
+    // The one waiting longest comes first.
+    insta::assert_snapshot!(screen(&app));
+    app.press(ratatui::crossterm::event::KeyCode::Tab);
+    app.press(ratatui::crossterm::event::KeyCode::Char('o'));
+    assert!(app.modes.is_empty());
+    assert_eq!((app.active_ws, app.ws().active_tab), (0, 2));
 }

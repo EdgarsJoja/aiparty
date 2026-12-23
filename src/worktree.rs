@@ -6,6 +6,8 @@ use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 
+use crate::diff::Changes;
+
 /// A worktree aiparty made for a tab.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Worktree {
@@ -188,15 +190,7 @@ impl Worktree {
 /// A tab's work: everything since its worktree branched off, or else the
 /// uncommitted changes of its folder.
 pub fn diff(dir: &Path, wt: Option<&Worktree>, stat: bool) -> Result<String, String> {
-    let top = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?);
-    // Only while the tab is still in its worktree.
-    let wt = wt.filter(|w| w.path.canonicalize().ok() == top.canonicalize().ok());
-    let base = match wt {
-        Some(w) => git(&w.repo, &["rev-parse", "HEAD"])
-            .and_then(|head| git(&top, &["merge-base", "HEAD", &head]))
-            .unwrap_or_else(|_| w.base.clone()),
-        None => "HEAD".into(),
-    };
+    let (top, base, _) = diff_base(dir, wt)?;
     let mut args = vec!["diff", "--no-color", "--no-ext-diff"];
     if stat {
         args.push("--stat");
@@ -219,6 +213,49 @@ pub fn diff(dir: &Path, wt: Option<&Worktree>, stat: bool) -> Result<String, Str
         ));
     }
     Ok(if out.is_empty() { "(no changes)".into() } else { out })
+}
+
+/// The top of the repository `dir` is in, the commit to compare with, and
+/// whether that is where the tab's own worktree branched off.
+fn diff_base(dir: &Path, wt: Option<&Worktree>) -> Result<(PathBuf, String, bool), String> {
+    let top = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?);
+    // Only while the tab is still in its worktree.
+    let wt = wt.filter(|w| w.path.canonicalize().ok() == top.canonicalize().ok());
+    let base = match wt {
+        Some(w) => git(&w.repo, &["rev-parse", "HEAD"])
+            .and_then(|head| git(&top, &["merge-base", "HEAD", &head]))
+            .unwrap_or_else(|_| w.base.clone()),
+        None => "HEAD".into(),
+    };
+    Ok((top, base, wt.is_some()))
+}
+
+/// The same changes as `diff`, for the diff viewer.
+pub fn changes(dir: &Path, wt: Option<&Worktree>) -> Result<Changes, String> {
+    let (top, base, branched) = diff_base(dir, wt)?;
+    // Whatever the user's git config says, this is what the parser reads.
+    let args = [
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--find-renames",
+        "--unified=3",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        &base,
+        "--",
+    ];
+    let out = git(&top, &args)?;
+    let new = git(&top, &["ls-files", "-z", "--others", "--exclude-standard"])?;
+    let new: Vec<&str> = new.split('\0').filter(|p| !p.is_empty()).collect();
+    let since = if branched {
+        "since it branched off"
+    } else {
+        "uncommitted changes in its folder"
+    };
+    Ok(crate::diff::collect(&top, &out, &new, since.into()))
 }
 
 #[cfg(test)]
@@ -276,6 +313,10 @@ mod tests {
         );
         assert!(!d.contains("other.txt"), "{d}");
         assert!(diff(&cwd, Some(&w), true).unwrap().contains("2 files changed"));
+
+        let c = changes(&cwd, Some(&w)).unwrap();
+        let files: Vec<_> = c.files.iter().map(|f| (f.path.as_str(), f.status, f.added)).collect();
+        assert_eq!(files, [("a.txt", 'M', 1), ("sub/s.txt", 'M', 1), ("new.txt", '?', 1)]);
 
         let p = w.pending().unwrap();
         assert_eq!((p.uncommitted, p.commits, p.into.as_str()), (2, 1, "trunk"));

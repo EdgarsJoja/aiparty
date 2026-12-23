@@ -323,6 +323,21 @@ pub fn render(f: &mut Frame, app: &App, s: &HelpState) {
     lines.push(row(app, "PgUp / PgDn".into(), "Scroll a long message".into()));
     lines.push(row(app, "Shift+↑ / Shift+↓".into(), "Scroll it by one line".into()));
     lines.push(Entry::Blank);
+    lines.push(section(app, "Approval inbox"));
+    lines.push(row(app, "0–9 y n ↑↓ Enter".into(), "Answer the agent shown".into()));
+    lines.push(row(app, "x".into(), "Send it Esc (Esc itself closes the inbox)".into()));
+    lines.push(row(
+        app,
+        "Tab / Shift+Tab".into(),
+        "Next / previous waiting agent".into(),
+    ));
+    lines.push(row(app, "o".into(), "Open its tab".into()));
+    lines.push(Entry::Blank);
+    lines.push(section(app, "Changes (diff viewer)"));
+    lines.push(row(app, "n / N".into(), "Next / previous hunk, across files".into()));
+    lines.push(row(app, "c".into(), "Comment on the selected line".into()));
+    lines.push(row(app, "s".into(), "Send all comments to the tab's agent".into()));
+    lines.push(Entry::Blank);
     lines.push(section(app, "Overview"));
     lines.push(row(
         app,

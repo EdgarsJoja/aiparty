@@ -1,0 +1,20 @@
+---
+source: src/ui/snapshot_tests.rs
+expression: screen(&app)
+---
+╭ Waiting for you · 2 agents ──────────────────────────────────────────────────────────────────────╮
+│▌✻ frontend  web  waiting 10m                                                                     │
+│ ◎ coder  api  waiting 1m                                                                         │
+│─ /srv/web ───────────────────────────────────────────────────────────────────────────────────────│
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│0–9 y n ↑↓ Enter answer  x send Esc  Tab next agent  o open the tab  Esc close                    │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ INBOX               0–9 y n ↑↓ Enter answer  x send Esc  Tab next agent  o open the tab  Esc close
