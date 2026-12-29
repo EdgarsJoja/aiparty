@@ -1,0 +1,28 @@
+---
+source: src/ui/snapshot_tests.rs
+expression: screen(&app)
+---
+     ▄▀    aiparty v0.1.0                                                                           
+   ▄███▄   ! coder waiting · +1 more · Alt+N                                                        
+    >_     ╭ Start workflow ────────────────────────────────────────────────────────────╮web 1  1/2 
+╭ ✻ planner│ ▌Build and review  One agent writes, two review: quality and security      │──────────╮
+│          │  Quick review      One agent writes, one reviews. For small changes        │          │
+│          │  Plan first        You approve a plan first. For large changes             │          │
+│          │  Test first        One writes failing tests, another makes them pass       │          │
+│       ╭ Which roles take part? ──────────────────────────────────────────────────────────╮       │
+│       │  [ ] planner                            You plan; you don't write the code.      │       │
+│       │  [ ] tester                             You write tests; someone else makes them │       │
+│       │  [x] implementer  writes the code       You write the code; others review it.    │       │
+│       │ ▌[x] quality      reviews               You review changes for correctness and q │       │
+│       │  [x] security     reviews               You review changes for security problems │       │
+│       │  [ ] judge                              You compare several solutions to the sam │       │
+│       │                                                                                  │       │
+│       │ Space on/off  ←→ what it does  w writes  m manage roles  Enter done  Esc cancel  │       │
+│       ╰──────────────────────────────────────────────────────────────────────────────────╯       │
+│          │   From main in /srv/project                                                │          │
+│          │   2 uncommitted change(s) there are not taken along                        │          │
+│          │ Space on/off  ←→ what it does  w writes  m manage roles  Enter done …      │          │
+│          ╰────────────────────────────────────────────────────────────────────────────╯          │
+│                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ WORKFLOW           Space on/off  ←→ what it does  w writes  m manage roles  Enter done  Esc cancel

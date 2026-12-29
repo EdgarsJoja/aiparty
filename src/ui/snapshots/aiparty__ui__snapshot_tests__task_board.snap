@@ -7,10 +7,10 @@ expression: screen(&app)
 │   │ │▌● #2 write the migration  taken by coder           ││#2 [taken by coder] write the migration   │ │   │
 │   │ │ ◌ #3 review it  for planner, waits for #2          ││added by planner                          │ │   │
 │   │ │ ✓ #1 agree on the schema  done by planner          ││after #1                                  │ │   │
+│   │ │                                                    ││review by quality: not started            │ │   │
+│   │ │                                                    ││review by security: not started           │ │   │
 │   │ │                                                    ││                                          │ │   │
 │   │ │                                                    ││Keep old rows.                            │ │   │
-│   │ │                                                    ││                                          │ │   │
-│   │ │                                                    ││                                          │ │   │
 │   │ │                                                    ││                                          │ │   │
 │   │ │                                                    │╰──────────────────────────────────────────╯ │   │
 │   │ │                                                    │╭ Claimed files (1) ───────────────────────╮ │   │
@@ -19,6 +19,6 @@ expression: screen(&app)
 │   │ │                                                    ││                                          │ │   │
 │   │ │                                                    ││                                          │ │   │
 │   │ ╰────────────────────────────────────────────────────╯╰──────────────────────────────────────────╯ │   │
-│   │ ↑↓ select  n new task  x mark done  u free it  d delete  Esc close                                 │   │
+│   │ ↑↓ select  n new task  x accept  v reviews  u free it  d delete  Esc close                         │   │
 ╰───╰────────────────────────────────────────────────────────────────────────────────────────────────────╯───╯
- TASKS                                     ↑↓ select  n new task  x mark done  u free it  d delete  Esc close
+ TASKS                             ↑↓ select  n new task  x accept  v reviews  u free it  d delete  Esc close

@@ -70,6 +70,12 @@ pub fn handle_new_tab(app: &mut App, s: &mut NewTabState, key: KeyEvent) -> Mode
                     return ModeResult::Keep;
                 }
             }
+            if s.focus == 4 {
+                if let Some(r) = crate::roles::complete(&s.role.value) {
+                    s.role.set(r);
+                    return ModeResult::Keep;
+                }
+            }
             s.focus = (s.focus + 1) % FIELDS;
         }
         KeyCode::Enter | KeyCode::Char(' ') if s.focus == 2 => return open_picker(&s.cwd.value),
@@ -176,9 +182,15 @@ pub fn render_new_tab(f: &mut Frame, app: &App, s: &NewTabState) {
     browse_button(f, app, browse_area, s.focus == 2);
     let (focus, hint) = (s.focus == 3, "own git worktree on this branch");
     inline_field(f, app, branch_area, "New branch", &s.branch, focus, hint);
-    let hint = "what the tab is for (optional)";
+    let hint = "quality, security, … or what the tab is for";
     inline_field(f, app, role_area, "Role", &s.role, s.focus == 4, hint);
-    error_line(f, app, err_area, &s.error);
+    match role_note(&s.role.value) {
+        Some(n) if s.error.is_none() && s.focus == 4 => f.render_widget(
+            Paragraph::new(Span::styled(n, Style::new().fg(t.muted).italic())),
+            err_area,
+        ),
+        _ => error_line(f, app, err_area, &s.error),
+    }
     crate::ui::footer(f, t, footer, &new_tab_hints(s));
 }
 
@@ -200,7 +212,13 @@ pub fn new_tab_hints(s: &NewTabState) -> Vec<crate::ui::Hint> {
             ("Ctrl+O", "browse"),
             ("Esc", "cancel"),
         ]),
-        3 | 4 => h(&[("Enter", "open"), ("Tab", "next"), ("↑↓", "field"), ("Esc", "cancel")]),
+        4 => h(&[
+            ("Enter", "open"),
+            ("Tab", "complete / next"),
+            ("↑↓", "field"),
+            ("Esc", "cancel"),
+        ]),
+        3 => h(&[("Enter", "open"), ("Tab", "next"), ("↑↓", "field"), ("Esc", "cancel")]),
         _ => h(&[("Enter", "browse"), ("Tab", "next"), ("↑", "field"), ("Esc", "cancel")]),
     }
 }

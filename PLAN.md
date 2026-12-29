@@ -279,6 +279,9 @@ aiparty/
     ├── persistence.rs     # state.json load/save
     ├── model.rs           # Workspace, Tab
     ├── fuzzy.rs           # fuzzy matcher
+    ├── roles.rs · roles/  # role briefs
+    ├── workflow.rs        # workflow definitions, built-in and from config.toml
+    ├── checks.rs          # runs the user's check command
     ├── ipc.rs             # Unix socket server, request/response types
     ├── messaging.rs       # message queue, approval, notes
     ├── notify.rs          # Notifier, channels, cooldown/DND rules
@@ -328,6 +331,15 @@ start (`--append-system-prompt` for Claude Code, a first message for other agent
 On top of messages (`src/app/collab.rs`, `src/collab.rs`): questions that wait for their answer (`ask` / `reply`, which
 are messages of their own kind, so approval and the log cover them), a task board with atomic claims and dependencies
 (`task`, Alt+E), advisory file claims (`claim`), roles (`role`) and `diff` of another tab's work.
+
+Reviews (`task add --review`, `review`): a task goes from claimed to *in review* when its owner hands in the commits of
+its worktree's branch, and is done once a tab with each role passed that commit. Roles can carry instructions
+(`src/roles.rs`, built-in ones in `src/roles/`). These rules guide agents that cooperate; they are not a security
+boundary, since every tab runs as the same user. See `docs/workflows.md`.
+
+Workflows (`src/workflow.rs`, `src/app/workflow.rs`, the *Start workflow* dialog) make the worktree, open the tabs with
+their roles and add the tasks. The user's check command (`src/checks.rs`) runs on handed-in work before reviewers are
+asked. It can only come from the dialog or config.toml, never from an agent, because it runs outside their permissions.
 
 Possible follow-ups: an MCP server on the same socket; agents opening tabs (`spawn`, with approval and a limit); event
 subscriptions (tell me when a tab exits); a limit on agent-to-agent exchanges without the user.

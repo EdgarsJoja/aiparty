@@ -9,8 +9,8 @@ expression: screen(&app)
 │   │ │  Messaging         │ │ ASCII icons (no Unicode symbols)       [ ] off                          │ │   │
 │   │ │▌ Appearance        │ │ Show the logo                          [✓] on                           │ │   │
 │   │ │  Agent profiles    │ │ Show status bar                        [✓] on                           │ │   │
-│   │ │  Keybindings       │ │ Dim background behind popups           ‹ 40% ›                          │ │   │
-│   │ │                    │ │ Flash the frame when a tab needs you   [✓] on                           │ │   │
+│   │ │  Roles             │ │ Dim background behind popups           ‹ 40% ›                          │ │   │
+│   │ │  Keybindings       │ │ Flash the frame when a tab needs you   [✓] on                           │ │   │
 │   │ │                    │ │ Show status in the terminal title      [✓] on                           │ │   │
 │   │ │                    │ │                                                                         │ │   │
 │   │ │                    │ │                                                                         │ │   │

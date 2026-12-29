@@ -1,0 +1,26 @@
+---
+source: src/ui/snapshot_tests.rs
+expression: screen(&app)
+---
+ >_ ╭ Settings ──────────────────────────────────────────────────────────────────────────────────────────╮1/2 
+╭ ✻ │ ╭────────────────────╮ ╭ Roles (6) ─────────────╮╭ Instructions for planner ─────────────────────╮ │───╮
+│   │ │  General           │ │▌planner                ││You plan; you don't write the code.            │ │   │
+│   │ │  Notifications     │ │ tester                 ││- Read the relevant code first. Ask the user   │ │   │
+│   │ │  Messaging         │ │ implementer            ││about decisions that are really theirs; settle │ │   │
+│   │ │  Appearance        │ │ quality                ││the rest yourself.                             │ │   │
+│   │ │  Agent profiles    │ │ security               ││- Write a short plan: the goal, the approach   │ │   │
+│   │ │▌ Roles             │ │ judge                  ││and why, the files it touches, the risks, and  │ │   │
+│   │ │  Keybindings       │ │                        ││how to test it.                                │ │   │
+│   │ │                    │ │                        ││- Wait for the user to approve it. Then save it│ │   │
+│   │ │                    │ │                        ││with `aiparty note set plan "<plan>"`.         │ │   │
+│   │ │                    │ │                        ││- Put the work on the board as small tasks that│ │   │
+│   │ │                    │ │                        ││each stand on their own: `aiparty task add     │ │   │
+│   │ │                    │ │                        ││"<title>" --details "<what and                 │ │   │
+│   │ │                    │ │                        ││  how to check it>" --review quality`. Add     │ │   │
+│   │ │                    │ │                        ││`security` to the reviews when a task touches  │ │   │
+│   │ │                    │ │                        ││untrusted input, access checks,                │ │   │
+│   │ │                    │ │                        ││  secrets or dependencies, and `--after` where │ │   │
+│   │ ╰────────────────────╯ ╰────────────────────────╯╰───────────────────────────────────────────────╯ │   │
+│   │ ↑↓ select  Enter edit  n new role  Tab categories  Esc close                                       │   │
+╰───╰────────────────────────────────────────────────────────────────────────────────────────────────────╯───╯
+ SETTINGS                                        ↑↓ select  Enter edit  n new role  Tab categories  Esc close

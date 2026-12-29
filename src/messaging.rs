@@ -324,8 +324,11 @@ seconds, default 110, it arrives as a message instead)
 - aiparty reply <number> \"<answer>\" — answer a question you were asked
 - aiparty read \"<tab>\" --lines 40 — show the end of another tab's screen
 - aiparty note set <key> \"<value>\" / aiparty note get <key> / aiparty note list — notes shared by the whole workspace
-- aiparty task list / add \"<title>\" [--details \"…\"] [--after 1,2] [--for \"<tab>\"] / claim [<number>] / \
-done <number> \"<result>\" / show <number> / release <number> — the shared task board; claim a task before working on it
+- aiparty task list / add \"<title>\" [--details \"…\"] [--after 1,2] [--for \"<tab>\"] \
+[--review quality,security] / claim [<number>] / done <number> \"<result>\" / show <number> / release <number> — the \
+shared task board; claim a task before working on it. One with --review is only done once tabs with those roles pass it: \
+commit your work, run done to hand it in, and wait for the findings
+- aiparty review show <number> / pass <number> \"<note>\" / changes <number> \"<findings>\" — review a task you were asked to
 - aiparty claim <path>… --for \"<why>\" / aiparty unclaim <path>… / aiparty claims — tell the others which files you are \
 editing (quote wildcards); claim before larger edits in a shared folder, and if it warns of an overlap, coordinate first
 - aiparty diff \"<tab>\" [--stat] — another tab's changes, to review them
@@ -341,8 +344,9 @@ your reply instead, each marker on its own line; aiparty reads them from your ou
 your message
 [[/aiparty]]
 Also [[aiparty tabs]], [[aiparty read <tab> 40]], [[aiparty note get <key>]], [[aiparty note list]], \
-[[aiparty task list]], [[aiparty task claim <number>]], [[aiparty claim <path>]], and, with a text and [[/aiparty]] like \
-send: note set <key>, ask <tab>, reply <number>, task add, task done <number>. Results come back as messages starting with \"[aiparty] Result of\". \
+[[aiparty task list]], [[aiparty task claim <number>]], [[aiparty claim <path>]], [[aiparty review show <number>]], \
+[[aiparty review pass <number>]], and, with a text and [[/aiparty]] like \
+send: note set <key>, ask <tab>, reply <number>, task add, task done <number>, review changes <number>. Results come back as messages starting with \"[aiparty] Result of\". \
 Write the opening marker exactly as shown, with \"aiparty:{key}\": blocks without it are ignored."
     );
     with_key(&text, key)
@@ -393,7 +397,7 @@ pub fn briefing_bridge(workspace: &str, title: &str, role: &str, key: &str) -> S
         "You are running inside aiparty (a terminal for running several AI agents side by side) as tab \"{title}\" \
 in workspace \"{workspace}\".{role} Other tabs in this workspace run other agents or shells. You are sandboxed and cannot run \
 the `aiparty` command, but aiparty reads what you write: to talk to other tabs, put one of these blocks in your reply \
-as plain text, each marker on its own line (replace <tab> with a tab number or title, <key> with a name):
+as plain text, each marker alone on its own line (replace <tab> with a tab number or title, <key> with a name):
 [[aiparty send <tab>]]
 your message (may span lines)
 [[/aiparty]]
@@ -401,9 +405,11 @@ Use `all` as the tab (`[[aiparty send all]]`) to message every other tab. Save a
 same way: `[[aiparty note set <key>]]`, then the value, then `[[/aiparty]]`. These also take a text like that:
 `[[aiparty ask <tab>]]` a question, whose answer arrives as a message; `[[aiparty reply <number>]]` your answer to a \
 message starting with \"[aiparty] Question\"; `[[aiparty task add]]` a task for the shared board (title on the first line, \
-then details); `[[aiparty task done <number>]]` its result.
+then details); `[[aiparty task done <number>]]` its result; `[[aiparty review changes <number>]]` what has to change in a task \
+you were asked to review.
 [[aiparty tabs]]  [[aiparty read <tab> 40]]  [[aiparty note get <key>]]  [[aiparty note list]]  [[aiparty messages]]
 [[aiparty task list]]  [[aiparty task claim <number>]]  [[aiparty task show <number>]]  [[aiparty claims]]
+[[aiparty review show <number>]] shows the work to review, [[aiparty review pass <number>]] accepts it (notes and [[/aiparty]] may follow).
 [[aiparty claim <path>]] tells the others which files you are editing (before larger edits), [[aiparty unclaim <path>]] ends it.
 Each block runs only once; to ask the same thing again, end the command with a new tag, e.g. [[aiparty read <tab> 40 #2]].
 Results arrive as messages starting with \"[aiparty] Result of\"; messages from other tabs start with \
@@ -474,7 +480,7 @@ fn unhash_id(head: &str) -> String {
     let mut words: Vec<&str> = head.split_whitespace().collect();
     let at = match words.first() {
         Some(&"reply") => 1,
-        Some(&"task") => 2,
+        Some(&"task" | &"review") => 2,
         _ => return words.join(" "),
     };
     if let Some(w) = words.get_mut(at) {
@@ -485,7 +491,7 @@ fn unhash_id(head: &str) -> String {
 
 /// Turn a block's command line (and body) into an operation.
 fn bridge_op(head: &str, body: Option<&str>) -> Option<crate::ipc::Op> {
-    use crate::ipc::{Op, TaskOp};
+    use crate::ipc::{Op, ReviewOp, TaskOp};
     let head = strip_tag(head);
     if head.contains('<') || head.contains('>') {
         return None; // a placeholder from the instructions, e.g. `send <tab>`
@@ -537,11 +543,30 @@ fn bridge_op(head: &str, body: Option<&str>) -> Option<crate::ipc::Op> {
                             details: details.to_string(),
                             after: vec![],
                             to: None,
+                            reviews: vec![],
                         }
                     }
                     "done" if !is_placeholder(body?) => TaskOp::Done {
                         id: id.ok()?,
                         result: body?.trim().to_string(),
+                    },
+                    _ => return None,
+                },
+            }
+        }
+        "review" => {
+            let (sub, arg) = rest.split_once(' ').unwrap_or((rest, ""));
+            let id = crate::collab::parse_id(arg).ok()?;
+            Op::Review {
+                review: match sub {
+                    "show" => ReviewOp::Show { id },
+                    "pass" => ReviewOp::Pass {
+                        id,
+                        text: body.unwrap_or_default().to_string(),
+                    },
+                    "changes" if !is_placeholder(body?) => ReviewOp::Changes {
+                        id,
+                        text: body?.trim().to_string(),
                     },
                     _ => return None,
                 },
@@ -618,13 +643,36 @@ fn bridge_op(head: &str, body: Option<&str>) -> Option<crate::ipc::Op> {
 
 fn needs_body(head: &str) -> bool {
     let head = strip_tag(head);
-    ["send ", "note set ", "ask ", "reply ", "task done "]
+    ["send ", "note set ", "ask ", "reply ", "task done ", "review changes "]
         .iter()
         .any(|c| head.starts_with(c))
         || head == "task add"
 }
 
 const BLOCK_END: &str = "[[/aiparty]]";
+
+/// Commands that only show a certain task. They run even if the agent goes on
+/// writing on the same line: ignoring them would leave it waiting for the result.
+/// (Others are ignored then: `[[aiparty tabs]] lists the tabs` is an explanation.)
+fn shows_task(head: &str) -> bool {
+    head.starts_with("review show ") || head.starts_with("task show ")
+}
+
+/// The notes a `review pass` block may have: `rest` is what follows on its line,
+/// `lines` those below. Returns them and how many lines they take.
+fn pass_notes(rest: &str, lines: &[&str]) -> Option<(String, usize)> {
+    if let Some(b) = rest.strip_suffix(BLOCK_END) {
+        return Some((b.trim().to_string(), 0));
+    }
+    let end = lines.iter().position(|l| l.ends_with(BLOCK_END))?;
+    if rest.contains("[[") || lines[..=end].iter().any(|l| l.starts_with("[[aiparty")) {
+        return None; // the end of another block
+    }
+    let mut text = vec![rest];
+    text.extend(&lines[..end]);
+    text.push(lines[end].strip_suffix(BLOCK_END).unwrap_or(""));
+    Some((text.join("\n").trim().to_string(), end + 1))
+}
 
 /// Find complete `[[aiparty:<key> …]]` blocks in screen text. Blocks without
 /// the tab's key (quoted from a file, a web page, another tab) are ignored. Besides the form with
@@ -647,11 +695,22 @@ pub fn parse_bridge_blocks(text: &str, key: &str) -> Vec<BridgeRequest> {
         let rest = rest.trim();
         let head = unhash_id(head);
         if !needs_body(&head) {
-            if !rest.is_empty() {
+            let mut notes = String::new();
+            if strip_tag(&head).starts_with("review pass ") {
+                match pass_notes(rest, &lines[i..]) {
+                    Some((text, used)) => {
+                        notes = text;
+                        i += used;
+                    }
+                    None if !rest.is_empty() => continue, // "… if nothing is wrong"
+                    None => {}
+                }
+            } else if !rest.is_empty() && (rest.contains("[[") || !shows_task(&head)) {
                 continue; // prose that mentions a command
             }
-            if let Some(op) = bridge_op(&head, None) {
+            if let Some(op) = bridge_op(&head, Some(&notes)) {
                 out.push(BridgeRequest {
+                    // Without the notes: they may show up after it ran.
                     hash: hash_block(&head, ""),
                     head,
                     op,
@@ -910,6 +969,41 @@ mod tests {
     }
 
     #[test]
+    fn a_review_isnt_lost_to_text_around_its_block() {
+        use crate::ipc::{Op, ReviewOp};
+        let one = |t: &str| {
+            let r = parse(t);
+            assert_eq!(r.len(), 1, "{t}: {r:?}");
+            match &r[0].op {
+                Op::Review { review } => review.clone(),
+                o => panic!("{o:?}"),
+            }
+        };
+        let show = "[[aiparty review show 3]] First, let me pull the work for task #3 so I can review it.";
+        assert_eq!(one(show), ReviewOp::Show { id: 3 });
+        let pass = |text: &str| ReviewOp::Pass {
+            id: 3,
+            text: text.into(),
+        };
+        assert_eq!(one("[[aiparty review pass 3 #7]]"), pass(""));
+        let noted = "[[aiparty review pass 3]]\nFine.\n- a.rs:1 is slow\n[[/aiparty]]";
+        assert_eq!(one(noted), pass("Fine.\n- a.rs:1 is slow"));
+        assert_eq!(one("[[aiparty review pass 3]] Fine. [[/aiparty]]"), pass("Fine."));
+        // It is the same verdict before its notes are written.
+        assert_eq!(parse(noted)[0].hash, parse("[[aiparty review pass 3]]\nFine.")[0].hash);
+        // Another block's text isn't its notes.
+        let r = parse("[[aiparty review pass 3]]\n[[aiparty send 2]]\nhi\n[[/aiparty]]");
+        assert!(r.len() == 2 && matches!(&r[0].op, Op::Review { review } if *review == pass("")));
+        // Talking about a verdict, or anything else that changes something, isn't doing it.
+        for t in ["review pass 3", "task claim 3", "claim src"] {
+            assert!(
+                parse(&format!("[[aiparty {t}]] once nothing is wrong")).is_empty(),
+                "{t}"
+            );
+        }
+    }
+
+    #[test]
     fn follows_the_users_draft() {
         use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let k = |c, m| KeyEvent::new(c, m);
@@ -984,6 +1078,19 @@ mod tests {
         ));
         assert!(matches!(one("[[aiparty claim src/a.rs src/b]]"), Op::Claim { paths, .. } if paths.len() == 2));
         assert_eq!(one("[[aiparty claims]]"), Op::Claims);
+        use crate::ipc::ReviewOp;
+        let review = |t: &str| match one(t) {
+            Op::Review { review } => review,
+            o => panic!("{o:?}"),
+        };
+        assert_eq!(review("[[aiparty review show #3]]"), ReviewOp::Show { id: 3 });
+        assert!(matches!(
+            review("[[aiparty review pass 3 #2]]"),
+            ReviewOp::Pass { id: 3, .. }
+        ));
+        assert!(
+            matches!(review("[[aiparty review changes 3]]\na.rs:1 bug\n[[/aiparty]]"), ReviewOp::Changes { text, .. } if text == "a.rs:1 bug")
+        );
         assert!(parse("[[aiparty reply 12]] … [[/aiparty]]").is_empty());
     }
 

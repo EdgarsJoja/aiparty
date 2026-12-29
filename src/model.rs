@@ -72,6 +72,8 @@ pub struct Tab {
     pub resumed: bool,
     /// The git worktree made for this tab.
     pub worktree: Option<Worktree>,
+    /// A workflow opened it to work in the worktree at this path, with which it closes.
+    pub helper_for: Option<PathBuf>,
 }
 
 impl Tab {
@@ -137,6 +139,7 @@ impl Tab {
             start_fresh: false,
             resumed: false,
             worktree: None,
+            helper_for: None,
         }
     }
 
@@ -171,6 +174,8 @@ pub struct Workspace {
     pub claims: Vec<Claim>,
     /// Require approval for agent messages: None = use the global setting.
     pub approval: Option<bool>,
+    /// The checks last used for a workflow here.
+    pub checks: String,
     /// Tabs have been spawned. Restored workspaces start lazily, when first opened.
     pub started: bool,
     /// Split view: the tabs shown side by side, by id (2–4 of them; empty =
@@ -199,6 +204,7 @@ impl Workspace {
             tasks: TaskList::default(),
             claims: vec![],
             approval: None,
+            checks: String::new(),
             started: true,
             panes: vec![],
             focus_pane: 0,

@@ -160,6 +160,8 @@ aiparty ask api "which port?"      # ask another agent and print its answer (--t
 aiparty reply 12 "8080"            # answer question #12
 aiparty task add "write the client" --after 1 --for web     # the shared task board (saved)
 aiparty task list  /  claim [3]  /  done 3 "<result>"  /  show 3  /  release 3  /  rm 3  /  clear
+aiparty task add "parse URLs" --review quality,security     # only done once tabs with these roles pass it
+aiparty review show 3  /  pass 3 "<note>"  /  changes 3 "<findings>"
 aiparty claim src/ui "tests/*.rs" --for "new header"        # say which files you are editing
 aiparty claims  /  aiparty unclaim src/ui  /  aiparty unclaim --all
 aiparty diff web --stat            # another tab's changes
@@ -185,11 +187,29 @@ for your answer, is refused. Questions and answers need your approval whenever m
 soon as it can start, and whoever added a task is told when it is done. Closing a tab frees its unfinished tasks. In the
 task board you can add tasks (`n`), mark them done (`x`), free them (`u`) and delete them (`d`).
 
+**Reviews.** A task added with `--review quality,security` (or `v` in the task board) is not done when its owner says so.
+Only a tab with its own git worktree can take it, and `aiparty task done` hands in the branch's commits. A tab with each
+of those roles is then asked to review them, also one you open later. Once every verdict is in, the owner gets all
+findings in one message and tries again, or the task is done and you are notified. Commits made during a review make its
+verdicts invalid. After three rounds of changes aiparty stops and asks you: in the task board, `r` lets the owner go on
+and `x` accepts the work as it is. Merging stays with you, and the close dialog warns if the branch has work that wasn't
+reviewed. See [docs/workflows.md](docs/workflows.md) for ways to use this.
+
+**Workflows.** *Start workflow* in the command palette (Alt+P, type `workflow`) sets all of this up. Choose a workflow, say
+what should be done, choose which roles take part and which agents to use, and press Enter. aiparty makes a worktree, opens the tabs with
+their roles and gives out the tasks. *Build and review*, *Quick review*, *Plan first*, *Test first* and *Bake-off* are built
+in, and you can add your own in the config. *Checks* is a command, such as `cargo test`, that must pass before a reviewer
+is asked. Only you can set it: it runs in the worktree, outside any agent. Merging or deleting the worktree closes the
+workflow's tabs too. In a folder without git history the
+agents work in the folder itself, and reviewers get no diff. To start one with a key, bind `start_workflow` in Settings.
+
 **File claims** are hints, not locks: `aiparty claim` warns when another tab claimed overlapping files, and never stops
 anyone from editing. They end when the tab's process does.
 
 **Roles.** Give a tab a role in the new-tab or rename dialog (Alt+R, Tab), or with `aiparty role`. Other agents see it in
-`aiparty tabs`, and the tab's own agent is told.
+`aiparty tabs`, and the tab's own agent is told. Some roles come with instructions for the agent: `implementer`,
+`quality`, `security`, `tester`, `judge` and `planner` (Tab completes them). Read, change and add
+roles in Settings → Roles; they are kept in `~/.config/aiparty/roles/<name>.md`. Anything after a colon is extra: `security: only the parser`.
 
 **Tabs with their own git worktree.** Fill in *New branch* in the new-tab dialog (Alt+T) and the tab opens in a new git
 worktree on that branch, so agents don't overwrite each other's edits. It starts from the last commit of the chosen
@@ -246,6 +266,7 @@ please regenerate the API client
 [[aiparty:KEY tabs]]   [[aiparty:KEY read web 40]]   [[aiparty:KEY note get spec]]   [[aiparty:KEY note list]]
 [[aiparty:KEY messages]]   [[aiparty:KEY whoami]]   [[aiparty:KEY note rm spec]]   [[aiparty:KEY note set spec]] … [[/aiparty]]
 [[aiparty:KEY task list]]   [[aiparty:KEY task show 3]]   [[aiparty:KEY task claim 3]]   [[aiparty:KEY task release 3]]
+[[aiparty:KEY review show 3]]   [[aiparty:KEY review pass 3]]   [[aiparty:KEY review changes 3]] … [[/aiparty]]
 [[aiparty:KEY claim src/ui]]   [[aiparty:KEY unclaim src/ui]]   [[aiparty:KEY claims]]
 [[aiparty:KEY ask web]] … [[/aiparty]]   [[aiparty:KEY reply 12]] … [[/aiparty]]
 [[aiparty:KEY task add]] title, then details [[/aiparty]]   [[aiparty:KEY task done 3]] result [[/aiparty]]

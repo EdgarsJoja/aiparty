@@ -2,6 +2,7 @@
 
 mod action;
 mod app;
+mod checks;
 mod claude_sessions;
 mod cli;
 mod clipboard;
@@ -18,8 +19,10 @@ mod model;
 mod notify;
 mod persistence;
 mod pty;
+mod roles;
 mod theme;
 mod ui;
+mod workflow;
 mod worktree;
 
 use std::io::{Write, stdout};

@@ -13,8 +13,8 @@ expression: screen(&app)
 │             │  Split view: take this tab out of the view             Alt+Shift+V   │             │
 │             │  Split view: focus the next pane                             Alt+J   │             │
 │             │  Split view: zoom this pane (toggle)                         Alt+Z   │             │
+│             │  Start workflow (build and review, plan first, …)                    │             │
 │             │  Theme: rose-pine-dawn (light)                                       │             │
-│             │                                                                      │             │
 │             │                                                                      │             │
 │             │                                                                      │             │
 │             │                                                                      │             │

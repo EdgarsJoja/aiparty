@@ -1,0 +1,28 @@
+---
+source: src/ui/snapshot_tests.rs
+expression: screen(&app)
+---
+     ▄▀    aiparty v0.1.0                                                                           
+   ▄███▄   ! coder waiting · +1 more · Alt+N                                                        
+    >_     ╭ Start workflow ────────────────────────────────────────────────────────────╮web 1  1/2 
+╭ ✻ planner│ ▌Build and review  One agent writes, two review: quality and security      │──────────╮
+│          │  Quick review      One agent writes, one reviews. For small changes        │          │
+│          │  Plan first        You approve a plan first. For large changes             │          │
+│          │  Test first        One writes failing tests, another makes them pass       │          │
+│          │  Bake-off          Two solve the same task, a third compares them          │          │
+│          │                                                                            │          │
+│          │ What should be done?                                                       │          │
+│          │ ▌ Parse URLs with ports ⏎ and IPv6 hosts                                   │          │
+│          │                                                                            │          │
+│          │   Roles      implementer → review by quality + security                    │          │
+│          │   Writes     ‹ claude ›                                                    │          │
+│          │   Reviews    ‹ codex ›                                                     │          │
+│          │   Checks     cargo test                                                    │          │
+│          │   Branch     parse-urls-with-ports                                         │          │
+│          │   From main in /srv/project                                                │          │
+│          │   2 uncommitted change(s) there are not taken along                        │          │
+│          │ Enter start  Tab next  ↑↓ field  Esc cancel                                │          │
+│          ╰────────────────────────────────────────────────────────────────────────────╯          │
+│                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ WORKFLOW                                               Enter start  Tab next  ↑↓ field  Esc cancel

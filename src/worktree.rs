@@ -31,6 +31,20 @@ pub struct Pending {
     pub into: String,
 }
 
+/// Work handed in for review: the branch as it was then, or (without git
+/// history) just the folder it is in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Work {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<Worktree>,
+    /// The folder, if there is no worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<PathBuf>,
+    /// Where the branch left the one it will be merged into.
+    pub base: String,
+    pub commit: String,
+}
+
 /// More than anyone reads; keeps the reply bounded.
 const MAX_DIFF: usize = 2 * 1024 * 1024;
 
@@ -113,11 +127,131 @@ pub fn create(dir: &Path, branch: &str, under: &Path) -> Result<(Worktree, PathB
     Ok((w, cwd))
 }
 
+/// `copies` worktrees, all or none. `given`: the user named the branch, so it
+/// may exist; else a free name is found. Several get numbers.
+pub fn create_all(
+    dir: &Path,
+    branch: &str,
+    given: bool,
+    copies: usize,
+    under: &Path,
+) -> Result<Vec<(Worktree, PathBuf)>, String> {
+    let exists = |b: &str| git(dir, &["rev-parse", "--verify", "-q", &format!("refs/heads/{b}")]).is_ok();
+    let names = |b: &str| -> Vec<String> {
+        match copies {
+            1 => vec![b.to_string()],
+            n => (1..=n).map(|i| format!("{b}-v{i}")).collect(),
+        }
+    };
+    let mut wanted = names(branch);
+    if !given {
+        wanted = (1..100)
+            .map(|n| {
+                if n == 1 {
+                    names(branch)
+                } else {
+                    names(&format!("{branch}-{n}"))
+                }
+            })
+            .find(|v| !v.iter().any(|b| exists(b)))
+            .ok_or_else(|| format!("too many branches are named {branch}"))?;
+    }
+    let mut made: Vec<(Worktree, PathBuf)> = vec![];
+    for b in &wanted {
+        match create(dir, b, under) {
+            Ok(w) => made.push(w),
+            Err(e) => {
+                for (w, _) in made {
+                    let _ = w.remove(false); // new, so nothing is in them
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(made)
+}
+
+/// Where new worktrees start from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    pub dir: PathBuf,
+    pub branch: String,
+    /// Changes a new worktree won't have.
+    pub uncommitted: usize,
+    /// There are no commits to branch from: the work is done in `dir` itself.
+    pub in_place: bool,
+}
+
+/// `dir` is in no git repository, or in one without commits (or there is no
+/// git). A repository git refuses to read doesn't count: it has a history.
+pub fn no_history(dir: &Path) -> bool {
+    match run(dir, &["rev-parse", "--git-dir"]) {
+        Ok(o) if o.status.success() => git(dir, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).is_err(),
+        Ok(o) => String::from_utf8_lossy(&o.stderr).contains("not a git repository"),
+        Err(_) => dir.is_dir(),
+    }
+}
+
+impl Origin {
+    pub fn of(dir: &Path) -> Result<Origin, String> {
+        if no_history(dir) {
+            return Ok(Origin {
+                dir: dir.to_path_buf(),
+                branch: String::new(),
+                uncommitted: 0,
+                in_place: true,
+            });
+        }
+        git(dir, &["rev-parse", "--show-toplevel"])?;
+        Ok(Origin {
+            dir: dir.to_path_buf(),
+            branch: git(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).unwrap_or_else(|_| "a detached HEAD".into()),
+            uncommitted: uncommitted(dir)?,
+            in_place: false,
+        })
+    }
+}
+
 fn uncommitted(dir: &Path) -> Result<usize, String> {
     Ok(git(dir, &["status", "--porcelain"])?.lines().count())
 }
 
 impl Worktree {
+    /// The commit its branch is at.
+    fn tip(&self) -> Result<String, String> {
+        let branch = format!("refs/heads/{}^{{commit}}", self.branch);
+        git(&self.repo, &["rev-parse", "--verify", "-q", &branch])
+            .map_err(|_| format!("there is no branch {} any more", self.branch))
+    }
+
+    /// The branch's commits, to be reviewed. Refused if some work isn't in them.
+    pub fn hand_in(&self) -> Result<Work, String> {
+        let on = git(&self.path, &["symbolic-ref", "--short", "-q", "HEAD"]).unwrap_or_default();
+        if on != self.branch {
+            return Err(format!(
+                "the worktree is not on its branch; first run: git switch {}",
+                self.branch
+            ));
+        }
+        match uncommitted(&self.path)? {
+            0 => {}
+            n => return Err(format!("{n} uncommitted change(s) in the worktree; commit them first")),
+        }
+        let commit = self.tip()?;
+        let base = git(&self.repo, &["rev-parse", "HEAD"])
+            .and_then(|head| git(&self.repo, &["merge-base", &commit, &head]))
+            .unwrap_or_else(|_| self.base.clone());
+        if base == commit {
+            return Err(format!("branch {} has no commits to review", self.branch));
+        }
+        Ok(Work {
+            worktree: Some(self.clone()),
+            folder: None,
+            base,
+            commit,
+        })
+    }
+
     pub fn pending(&self) -> Result<Pending, String> {
         let range = format!("HEAD..refs/heads/{}", self.branch);
         Ok(Pending {
@@ -187,6 +321,57 @@ impl Worktree {
     }
 }
 
+impl Work {
+    /// Work done right in a folder.
+    pub fn in_place(dir: &Path) -> Work {
+        Work {
+            worktree: None,
+            folder: Some(dir.to_path_buf()),
+            base: String::new(),
+            commit: String::new(),
+        }
+    }
+
+    /// Where the files are.
+    pub fn path(&self) -> &Path {
+        let own = self.worktree.as_ref().map(|w| &w.path);
+        own.or(self.folder.as_ref()).map_or(Path::new("."), |p| p.as_path())
+    }
+
+    /// The branch isn't at the reviewed commit any more.
+    pub fn moved(&self) -> Result<bool, String> {
+        match &self.worktree {
+            Some(w) => Ok(w.tip()? != self.commit),
+            None => Ok(false), // there is nothing to compare with
+        }
+    }
+
+    pub fn short_commit(&self) -> &str {
+        self.commit.get(..9).unwrap_or(&self.commit)
+    }
+
+    /// The work as a diff. It doesn't need the worktree to exist still.
+    pub fn diff(&self) -> Result<String, String> {
+        let Some(w) = &self.worktree else {
+            return Ok(
+                "There is no diff, because this folder has no git history. Read the files the result names.".into(),
+            );
+        };
+        let args = ["diff", "--no-color", "--no-ext-diff", &self.base, &self.commit, "--"];
+        let mut out = git(&w.repo, &args)?;
+        cut(&mut out, &w.path);
+        Ok(out)
+    }
+}
+
+fn cut(diff: &mut String, dir: &Path) {
+    if diff.len() > MAX_DIFF {
+        let at = (0..=MAX_DIFF).rev().find(|i| diff.is_char_boundary(*i)).unwrap_or(0);
+        diff.truncate(at);
+        diff.push_str(&format!("\n… cut off; see the rest in {}", dir.display()));
+    }
+}
+
 /// A tab's work: everything since its worktree branched off, or else the
 /// uncommitted changes of its folder.
 pub fn diff(dir: &Path, wt: Option<&Worktree>, stat: bool) -> Result<String, String> {
@@ -197,11 +382,7 @@ pub fn diff(dir: &Path, wt: Option<&Worktree>, stat: bool) -> Result<String, Str
     }
     args.extend([base.as_str(), "--"]);
     let mut out = git(&top, &args)?;
-    if out.len() > MAX_DIFF {
-        let cut = (0..=MAX_DIFF).rev().find(|i| out.is_char_boundary(*i)).unwrap_or(0);
-        out.truncate(cut);
-        out.push_str(&format!("\n… cut off; see the rest in {}", top.display()));
-    }
+    cut(&mut out, &top);
     let new = git(&top, &["ls-files", "--others", "--exclude-standard"])?;
     if !new.is_empty() {
         if !out.is_empty() {
@@ -331,6 +512,67 @@ mod tests {
         assert!(!w.path.exists());
         assert!(git(&dir, &["rev-parse", "--verify", "-q", "refs/heads/feat/x"]).is_err());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn work_is_handed_in_as_a_commit() {
+        let Some((root, dir)) = repo("handin") else { return };
+        let (w, _) = create(&dir, "x", &root.join("wt")).unwrap();
+        assert!(w.hand_in().unwrap_err().contains("no commits"));
+        std::fs::write(w.path.join("a.txt"), "two\n").unwrap();
+        assert!(w.hand_in().unwrap_err().contains("uncommitted"));
+        commit(&w.path, "a.txt", "two\n");
+        commit(&dir, "other.txt", "o\n");
+        let work = w.hand_in().unwrap();
+        assert_eq!(work.moved(), Ok(false));
+        // Later work isn't part of it.
+        commit(&w.path, "a.txt", "three\n");
+        assert_eq!(work.moved(), Ok(true));
+        let d = work.diff().unwrap();
+        assert!(
+            d.contains("+two") && !d.contains("three") && !d.contains("other"),
+            "{d}"
+        );
+        sh(&w.path, &["switch", "-q", "-c", "elsewhere"]);
+        assert!(w.hand_in().unwrap_err().contains("git switch x"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn several_worktrees_are_made_or_none() {
+        let Some((root, dir)) = repo("all") else { return };
+        let under = root.join("wt");
+        let branches = |v: Vec<(Worktree, PathBuf)>| v.into_iter().map(|(w, _)| w.branch).collect::<Vec<_>>();
+        let make = |b: &str, given, n| create_all(&dir, b, given, n, &under);
+        assert_eq!(branches(make("x", false, 1).unwrap()), ["x"]);
+        assert_eq!(branches(make("x", false, 1).unwrap()), ["x-2"]);
+        assert_eq!(branches(make("y", false, 2).unwrap()), ["y-v1", "y-v2"]);
+        // The second name is taken: the first one isn't left behind.
+        sh(
+            &dir,
+            &["worktree", "remove", under_path(&under, "y-v1").to_str().unwrap()],
+        );
+        sh(&dir, &["branch", "-D", "y-v1"]);
+        assert!(make("y", true, 2).is_err());
+        assert!(git(&dir, &["rev-parse", "--verify", "-q", "refs/heads/y-v1"]).is_err());
+
+        std::fs::write(dir.join("a.txt"), "changed").unwrap();
+        let o = Origin::of(&dir).unwrap();
+        assert_eq!((o.branch.as_str(), o.uncommitted), ("trunk", 1));
+        assert!(!o.in_place);
+        // Without git, or without a commit, there is nothing to branch from.
+        assert!(Origin::of(&root).unwrap().in_place);
+        let empty = root.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        sh(&empty, &["init", "-q"]);
+        assert!(Origin::of(&empty).unwrap().in_place);
+        assert!(Origin::of(&root.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn under_path(under: &Path, branch: &str) -> PathBuf {
+        let repo = std::fs::read_dir(under).unwrap().next().unwrap().unwrap();
+        repo.path().join(branch)
     }
 
     #[test]

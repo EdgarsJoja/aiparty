@@ -22,6 +22,7 @@ mod confirm;
 mod new_tab;
 mod profile_editor;
 mod rename;
+mod start_workflow;
 mod workspace_form;
 
 pub use close_worktree::*;
@@ -30,6 +31,7 @@ pub use confirm::*;
 pub use new_tab::*;
 pub use profile_editor::*;
 pub use rename::*;
+pub use start_workflow::*;
 pub use workspace_form::*;
 
 fn label<'a>(app: &App, text: &str, focused: bool) -> Span<'a> {
@@ -67,6 +69,14 @@ fn inline_field(f: &mut Frame, app: &App, area: Rect, name: &str, input: &TextIn
     f.render_widget(Line::from(vec![marker, label(app, name, focused)]), area);
     let row = Rect::new(area.x + LABEL, area.y, area.width.saturating_sub(LABEL), area.height);
     input.render(f, row, &app.theme, focused, hint);
+}
+
+/// Says that a role comes with instructions, or which ones do.
+fn role_note(role: &str) -> Option<String> {
+    if role.trim().is_empty() {
+        return Some(format!("Known: {}", crate::roles::names().join(" ")));
+    }
+    crate::roles::brief(role).map(|_| "The agent gets the instructions for this role.".into())
 }
 
 fn error_line(f: &mut Frame, app: &App, area: Rect, err: &Option<String>) {

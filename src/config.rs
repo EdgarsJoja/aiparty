@@ -49,6 +49,9 @@ pub struct Config {
     pub keys: BTreeMap<String, String>,
     #[serde(rename = "profile")]
     pub profiles: Vec<AgentProfile>,
+    /// The user's own workflows, besides the built-in ones.
+    #[serde(rename = "workflow", skip_serializing_if = "Vec::is_empty")]
+    pub workflows: Vec<crate::workflow::Workflow>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -397,6 +400,7 @@ impl Default for Config {
             messaging: MessagingConfig::default(),
             keys: BTreeMap::new(),
             profiles: default_profiles(),
+            workflows: vec![],
         }
     }
 }

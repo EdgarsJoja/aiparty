@@ -27,7 +27,7 @@ use crate::theme::Theme;
 use crate::ui::board::{self, BoardState};
 use crate::ui::dialogs::{
     ChangeAgentState, CloseWorktreeState, ComposeState, ConfirmAction, ConfirmState, NewTabState, ProfileEditorState,
-    RenameState, WorkspaceFormState,
+    RenameState, WorkflowState, WorkspaceFormState,
 };
 use crate::ui::diff::{self, DiffState};
 use crate::ui::dir_picker::{self, DirPickerState};
@@ -49,12 +49,14 @@ mod delivery;
 mod mouse;
 mod search;
 mod selection;
+mod workflow;
 
 pub use collab::NewWorktreeTab;
 pub use copy_mode::CopyState;
 use delivery::NewMessage;
 pub use search::SearchState;
 pub use selection::{Selection, line_of};
+pub use workflow::WorkflowRun;
 
 /// Overlays, stacked: the last one receives input.
 pub enum Mode {
@@ -77,6 +79,7 @@ pub enum Mode {
     Diff(DiffState),
     Inbox(InboxState),
     CloseWorktree(CloseWorktreeState),
+    Workflow(WorkflowState),
 }
 
 impl Mode {
@@ -234,6 +237,7 @@ impl App {
                 ws.created_at = sw.created_at;
                 ws.notes = sw.notes;
                 ws.approval = sw.approval;
+                ws.checks = sw.checks;
                 // Tabs start when the workspace is first opened (ensure_started).
                 ws.started = false;
                 for st in sw.tabs {
@@ -242,6 +246,7 @@ impl App {
                     tab.custom_title = st.custom_title;
                     tab.role = st.role;
                     tab.worktree = st.worktree;
+                    tab.helper_for = st.helper_for;
                     if let Some(c) = st.conversation {
                         tab.conversation = Some(Conversation { id: c.id, cwd: c.cwd });
                         tab.bridge_key = c.bridge_key;
@@ -255,6 +260,7 @@ impl App {
                 ws.tasks = sw
                     .tasks
                     .map_tabs(|i| ws.tabs.get(usize::try_from(i).ok()?).map(|t| t.id));
+                ws.tasks.forget_asked();
                 ws.active_tab = sw.active_tab;
                 ws.clamp_active();
                 ws.panes = sw.panes.iter().filter_map(|&i| ws.tabs.get(i).map(|t| t.id)).collect();
@@ -1045,6 +1051,9 @@ impl App {
                 }
             }
             AppEvent::AnswerLost(tab, answer) => self.on_answer_lost(tab, answer),
+            AppEvent::WorkflowReady(run, result) => self.on_workflow_ready(*run, result),
+            AppEvent::Checked(owner, id, commit, result) => self.on_checked(owner, id, &commit, result),
+            AppEvent::BridgeResult(tab, head, r) => self.on_bridge_result(tab, &head, r),
             AppEvent::Diff(request, result) => self.on_diff(request, result),
             AppEvent::Worktree(ev) => self.on_worktree_event(ev),
             AppEvent::Ipc(req, reply) => {
@@ -1247,6 +1256,9 @@ impl App {
         changed |= self.check_away(now);
         changed |= self.scan_bridges(now);
         self.hand_over_answers(now);
+        self.run_checks();
+        self.ask_reviewers();
+        self.remind_reviewers(now);
         changed |= self.deliver_messages(now);
         self.check_waiters(now);
         if self.notifier.expire() {
@@ -1373,8 +1385,10 @@ impl App {
                 }
                 Mode::DirPicker(s) => s.filter.insert_str(first_line),
                 Mode::Rename(s) => s.focused_input().insert_str(first_line),
+                Mode::Workflow(s) => s.paste(text),
                 Mode::Tasks(s) => {
-                    if let Some(i) = &mut s.adding {
+                    let reviews = s.reviews.as_mut().map(|(_, i)| i);
+                    if let Some(i) = s.adding.as_mut().or(reviews) {
                         i.insert_str(first_line)
                     }
                 }
@@ -1389,11 +1403,7 @@ impl App {
                         i.insert_str(first_line)
                     }
                 }
-                Mode::Settings(s) => {
-                    if let Some(i) = &mut s.editing {
-                        i.insert_str(first_line)
-                    }
-                }
+                Mode::Settings(s) => s.paste(text),
                 Mode::Compose(s) if s.focus == 1 => {
                     s.input.insert_str(&text.replace("\r\n", "\n").replace('\n', " ⏎ "))
                 }
@@ -1435,10 +1445,16 @@ impl App {
             Mode::Diff(s) => diff::handle_key(self, s, key),
             Mode::Inbox(s) => inbox::handle_key(self, s, key),
             Mode::CloseWorktree(s) => dialogs::handle_close_worktree(self, s, key),
+            Mode::Workflow(s) => dialogs::handle_workflow(self, s, key),
         };
         match result {
             ModeResult::Keep => self.modes.push(mode),
-            ModeResult::Close => {}
+            ModeResult::Close => {
+                // It may have been the settings, where roles are made.
+                if let Some(Mode::Workflow(s)) = self.modes.last_mut() {
+                    s.roles_changed();
+                }
+            }
             ModeResult::CloseAll => self.modes.clear(),
             ModeResult::Push(new) => {
                 self.modes.push(mode);
@@ -1616,6 +1632,8 @@ impl App {
             Action::Help => self.modes.push(Mode::Help(HelpState::default())),
             Action::MessageBoard => self.modes.push(Mode::Board(BoardState::new(self))),
             Action::TaskBoard => self.modes.push(Mode::Tasks(TasksState::default())),
+            Action::Roles => self.modes.push(Mode::Settings(SettingsState::at_roles())),
+            Action::StartWorkflow => self.modes.push(Mode::Workflow(WorkflowState::new(self))),
             Action::Inbox => {
                 let mut s = InboxState::default();
                 inbox::update(self, &mut s);
@@ -1918,11 +1936,12 @@ fn pick_launch_workspace(workspaces: &[Workspace], saved: usize, dir: &std::path
 
 /// The briefing for a profile: the CLI version, or blocks for sandboxed agents.
 pub(super) fn briefing_for(p: &crate::config::AgentProfile, ws: &str, tab: &Tab) -> String {
-    if p.sandboxed {
+    let text = if p.sandboxed {
         messaging::briefing_bridge(ws, &tab.title, &tab.role, &tab.bridge_key)
     } else {
         messaging::briefing(ws, &tab.title, &tab.role, &tab.bridge_key)
-    }
+    };
+    text + &crate::roles::section(&tab.role)
 }
 
 #[cfg(test)]

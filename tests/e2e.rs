@@ -1323,6 +1323,7 @@ fn settings_themes_and_palette() {
     h.send(b"\t");
     h.send(DOWN);
     h.send(DOWN);
+    h.send(DOWN);
     h.send(ENTER);
     h.wait_for("Previous tab", 3);
     h.send(ENTER);
@@ -2104,6 +2105,306 @@ fn ask_waits_for_the_answer() {
     h.wait_for("[reviewer]", 5);
     h.wait_for("#2 [for answerer] second", 5);
     h.wait_for("#3 [open] from the user", 5);
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Reviews what it is asked to: asks for changes while the diff has "bad" in it.
+const REVIEWING_AGENT: &str = r##"
+import re, subprocess, sys, termios
+a = termios.tcgetattr(0)
+a[3] &= ~termios.ECHO
+termios.tcsetattr(0, termios.TCSANOW, a)
+print("reviewer ready", flush=True)
+run = lambda *a: subprocess.run(["aiparty", "review", *a], capture_output=True, text=True).stdout
+for line in sys.stdin:
+    m = re.search(r"Task #(\d+) needs your quality review", line)
+    if m:
+        bad = "+bad" in run("show", m[1])
+        print(run("changes", m[1], "a.txt:1 is bad") if bad else run("pass", m[1]), flush=True)
+"##;
+
+/// The same without the aiparty command, and careless about its blocks: it goes
+/// on writing on the line of the first one.
+const BOXED_REVIEWING_AGENT: &str = r##"
+import os, re, sys, termios
+a = termios.tcgetattr(0)
+a[3] &= ~termios.ECHO
+termios.tcsetattr(0, termios.TCSANOW, a)
+print("reviewer ready", flush=True)
+key = "[[aiparty:" + os.environ["AIPARTY_BRIDGE_KEY"] + " "
+for line in sys.stdin:
+    print("got", len(line), flush=True)
+    if m := re.search(r"block: (review show \d+ #\d+)", line):
+        tag = m[1].split("show ")[1]
+        print(key + m[1] + "]] First, let me pull the work.", flush=True)
+    elif "+bad" in line:
+        print(key + "review changes " + tag + "]]\na.txt:1 is bad\n[[/aiparty]]", flush=True)
+    elif "+good" in line:
+        print(key + "review pass " + tag + "]]\nmuch better\n[[/aiparty]]", flush=True)
+"##;
+
+#[test]
+fn a_task_is_done_once_its_reviewer_passes_it() {
+    review_rounds("review", REVIEWING_AGENT, "", "[done by feat] fix");
+}
+
+#[test]
+fn sandboxed_agents_review_too() {
+    review_rounds("boxreview", BOXED_REVIEWING_AGENT, "sandboxed = true\n", "much better");
+}
+
+fn review_rounds(name: &str, agent: &str, extra: &str, end: &str) {
+    let dir = temp_dir(name);
+    let repo = dir.join("proj");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").args(args).current_dir(&repo).output();
+        out.is_ok_and(|o| o.status.success())
+    };
+    if !git(&["init", "-q", "-b", "trunk"]) || python_agent(&dir, "reviewer", agent, extra).is_none() {
+        return;
+    }
+    for (k, v) in [
+        ("user.name", "t"),
+        ("user.email", "t@example.com"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(&["config", k, v]);
+    }
+    assert!(git(&["commit", "-q", "--allow-empty", "-m", "start"]));
+
+    let h = Harness::start_in(&dir, &repo, &[]);
+    agent_and_shell(&h, "reviewer", "reviewer ready");
+    // Tab completes the role.
+    h.send(ALT_LEFT);
+    h.send(b"\x1br");
+    h.wait_for("Rename tab", 3);
+    h.send(b"\t");
+    h.wait_for("Known: planner tester implementer quality security judge", 3);
+    h.text("qu\t");
+    h.wait_for("gets the instructions for this role", 3);
+    h.send(ENTER);
+    h.wait_gone("Rename tab", 3);
+
+    h.send(b"\x1bt");
+    h.wait_for("New tab", 3);
+    h.text("shell");
+    h.send(b"\x1b[Z");
+    h.send(b"\x1b[Z");
+    h.wait_for("▌ New branch", 3);
+    h.text("feat");
+    h.send(ENTER);
+    h.wait_gone("New tab", 3);
+    std::thread::sleep(Duration::from_millis(500));
+    h.text("clear; aiparty task add fix --review quality; aiparty task claim\r");
+    h.wait_for("task #1 is yours", 10);
+    h.text("clear; echo bad > a.txt; aiparty task done 1\r");
+    h.wait_for("uncommitted change(s)", 5);
+    h.text("clear; git add -A; git commit -qm one; aiparty task done 1 'did it'\r");
+    h.wait_for("in review at commit", 5);
+    let shows = |what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !h.screen().contains(what) {
+            assert!(Instant::now() < deadline, "no {what}\n{}", h.screen());
+            h.text("clear; aiparty task show 1\r");
+            std::thread::sleep(Duration::from_millis(400));
+        }
+    };
+    shows("a.txt:1 is bad");
+    h.text("clear; echo good > a.txt; git commit -qam two; aiparty task done 1 again\r");
+    h.wait_for("in review at commit", 5);
+    shows("[done by feat] fix");
+    shows(end);
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Plays every part of a workflow. Its first try doesn't pass the checks.
+const WORKFLOW_AGENT: &str = r##"
+import os, re, subprocess, sys, termios
+a = termios.tcgetattr(0)
+a[3] &= ~termios.ECHO
+termios.tcsetattr(0, termios.TCSANOW, a)
+print("robot ready", flush=True)
+def run(*a):
+    r = subprocess.run(a, capture_output=True, text=True)
+    print(r.stdout[:300], r.stderr[:300], flush=True)
+def work(n, name):
+    open(name, "w").write("x")
+    run("git", "add", "-A")
+    run("git", "commit", "-qm", name)
+    run("aiparty", "task", "done", n, "wrote " + name)
+for line in sys.stdin:
+    print("got", len(line), flush=True)
+    if m := re.search(r"Task #(\d+) is for you: (.*)", line):
+        run("aiparty", "task", "claim", m[1])
+        if m[2].startswith("Compare"):
+            run("aiparty", "task", "done", m[1], "the first")
+        else:
+            work(m[1], "first.txt")
+    elif m := re.search(r"Task #(\d+) .* isn't done yet: its checks", line):
+        work(m[1], "made.txt")
+    elif m := re.search(r"Task #(\d+) needs your (\w+) review", line):
+        run("aiparty", "review", "pass", m[1])
+    elif "solutions are in" in line:
+        print("told:", line.strip(), flush=True)
+"##;
+
+#[test]
+fn workflows_start_from_the_palette_and_run_by_themselves() {
+    let dir = temp_dir("workflow");
+    let repo = dir.join("proj");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").args(args).current_dir(&repo).output();
+        out.map(|o| (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string()))
+            .unwrap_or_default()
+    };
+    if !git(&["init", "-q", "-b", "trunk"]).0 || python_agent(&dir, "robot", WORKFLOW_AGENT, "").is_none() {
+        return;
+    }
+    for (k, v) in [
+        ("user.name", "t"),
+        ("user.email", "t@example.com"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(&["config", k, v]);
+    }
+    assert!(git(&["commit", "-q", "--allow-empty", "-m", "start"]).0);
+    let h = Harness::start_in(&dir, &repo, &[]);
+    h.wait_for(" default ", 5);
+    let open = || {
+        h.send(b"\x1bp");
+        h.wait_for("Command palette", 3);
+        h.text("workflow");
+        h.wait_for("Start workflow (build", 3);
+        h.send(ENTER);
+        h.wait_for("What should be done?", 3);
+    };
+
+    open();
+    h.wait_for("implementer → review by quality + security", 3);
+    h.wait_for("From trunk in", 3);
+    h.send(ENTER);
+    h.send(ENTER);
+    h.wait_for("say what should be done", 3);
+    h.text("Make it work");
+    h.wait_for("make-it-work", 3);
+    h.text("\t\t\t\t");
+    h.text("test -f made.txt");
+    h.send(ENTER);
+    h.wait_gone("What should be done?", 3);
+    // The checks fail once, then both reviewers pass it.
+    h.send(b"\x1be");
+    h.wait_for("Task board", 5);
+    h.wait_for("Make it work  done by make-it-work", 40);
+    h.wait_for("checks `test -f made.txt`: passed", 15); // under toasts at first
+    h.wait_for("sent back 1 time(s)", 3);
+    h.wait_for("review by security: passed", 3);
+    h.send(ESC);
+    h.wait_gone("Task board", 3);
+
+    // Merging closes the reviewers' tabs too.
+    h.wait_for("make-it-work", 3);
+    h.send(b"\x1bw");
+    h.wait_for("also closes the 2 other tab(s)", 3);
+    h.send(DOWN);
+    h.send(ENTER);
+    let until = |what: &str, ok: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(40);
+        while !ok() {
+            assert!(Instant::now() < deadline, "{what}\n{}", h.screen());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    until("merged and cleaned up", &|| {
+        repo.join("made.txt").exists() && git(&["worktree", "list"]).1.lines().count() == 1
+    });
+    h.text("clear; aiparty tabs | wc -l | sed s/^/tabs=/\r");
+    h.wait_for("tabs=2", 5); // the workspace, and the shell
+
+    // Two solutions side by side, then a comparison.
+    open();
+    h.send(b"\x1b[B\x1b[B\x1b[B\x1b[B");
+    h.wait_for("2 × implementer → judge", 3);
+    h.send(ENTER);
+    h.text("Try it");
+    h.send(ENTER);
+    h.wait_gone("What should be done?", 3);
+    until("two worktrees", &|| git(&["branch"]).1.contains("try-it-v2"));
+    h.send(b"\x1be");
+    h.wait_for("Compare the solutions: Try it  done by judge", 40);
+    h.send(ESC);
+    h.wait_gone("Task board", 3);
+    h.send(ALT_LEFT); // from the first solution, over the shell, to the judge
+    h.send(ALT_LEFT);
+    h.wait_for("told: The solutions are in the tabs \"try-it-v1\" and \"try-it-v2\"", 5);
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn workflows_run_in_a_folder_without_git() {
+    let dir = temp_dir("nogit");
+    let proj = dir.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    if python_agent(&dir, "robot", WORKFLOW_AGENT, "").is_none() {
+        return;
+    }
+    let h = Harness::start_in(&dir, &proj, &[]);
+    h.wait_for(" default ", 5);
+    h.send(b"\x1bp");
+    h.wait_for("Command palette", 3);
+    h.text("workflow");
+    h.wait_for("Start workflow (build", 3);
+    h.send(ENTER);
+    h.wait_for("Files change in place", 3);
+    // Two solutions can't share a folder.
+    h.send(b"\x1b[B\x1b[B\x1b[B\x1b[B");
+    h.send(ENTER);
+    h.text("Make it work");
+    h.send(ENTER);
+    h.wait_for("Bake-off needs a git repository", 3);
+    h.send(b"\x1b[A");
+    h.send(b"\x1b[A\x1b[A\x1b[A\x1b[A");
+    h.wait_for("implementer → review by quality + security", 3);
+    h.text("\t\t\t\t\t");
+    h.text("test -f made.txt");
+    // Back in the list: another role instead of security, made on the way.
+    h.text("\t\t");
+    h.text("r");
+    h.wait_for("Which roles take part?", 3);
+    h.text("m");
+    h.wait_for("Roles (6)", 3);
+    h.text("n");
+    h.text("docs");
+    h.send(ENTER);
+    h.wait_for("Instructions for docs", 3);
+    h.text("Check the docs.");
+    h.send(ENTER);
+    h.send(b"\x13"); // Ctrl+S
+    h.wait_for("docs  yours", 3);
+    h.send(ESC);
+    h.wait_gone("Roles (7)", 3);
+    h.send(DOWN); // from quality to security
+    h.text(" ");
+    h.send(b"\x1b[B\x1b[B");
+    h.text(" ");
+    h.send(ENTER);
+    h.wait_for("implementer → review by quality + docs", 3);
+    h.send(ENTER);
+    h.send(ENTER);
+    h.wait_gone("What should be done?", 3);
+    h.send(b"\x1be");
+    h.wait_for("Make it work  done by implementer", 40);
+    h.wait_for("sent back 1 time(s)", 15); // under toasts at first
+    h.wait_for("review by docs: passed", 3);
+    let brief = std::fs::read_to_string(dir.join("cfg/aiparty/roles/docs.md")).unwrap();
+    assert!(brief.starts_with("Check the docs.\nYou review changes"), "{brief}");
+    assert!(proj.join("made.txt").exists() && !proj.join(".git").exists());
+    h.send(ESC);
+    h.wait_gone("Task board", 3);
     h.quit();
     let _ = std::fs::remove_dir_all(&dir);
 }

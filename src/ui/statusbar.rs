@@ -165,6 +165,7 @@ fn mode_name(m: &Mode) -> &'static str {
         Mode::Diff(_) => "CHANGES",
         Mode::Inbox(_) => "INBOX",
         Mode::CloseWorktree(_) => "CLOSE",
+        Mode::Workflow(_) => "WORKFLOW",
         Mode::Compose(_) => "SEND",
         Mode::NewTab(_) => "NEW TAB",
         Mode::ChangeAgent(_) => "AGENT",

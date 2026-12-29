@@ -5,7 +5,7 @@ use std::io::Read;
 
 use clap::Subcommand;
 
-use crate::ipc::{self, Op, TaskOp};
+use crate::ipc::{self, Op, ReviewOp, TaskOp};
 use crate::messaging;
 
 #[derive(Subcommand, Debug)]
@@ -54,6 +54,9 @@ pub enum Command {
     /// The workspace's shared task board.
     #[command(subcommand)]
     Task(TaskCommand),
+    /// Review a task that was handed in: see the work, then pass it or ask for changes.
+    #[command(subcommand)]
+    Review(ReviewCommand),
     /// Tell the other tabs which files you are working on.
     ///
     /// This is a hint, not a lock: it warns when another tab claimed the same
@@ -88,6 +91,10 @@ pub enum Command {
         stat: bool,
     },
     /// Show or set this tab's role, e.g. "reviewer, doesn't edit" ("" clears it).
+    ///
+    /// Some roles come with instructions: implementer, quality, security, tester,
+    /// judge, planner, and your own in ~/.config/aiparty/roles/<name>.md. More can be
+    /// added after a colon: "security: only the parser".
     Role { role: Option<String> },
     /// Show the end of another tab's screen.
     Read {
@@ -128,6 +135,30 @@ pub enum NoteCommand {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum ReviewCommand {
+    /// Show the task, where the work is, and its diff.
+    Show {
+        #[arg(value_parser = crate::collab::parse_id)]
+        id: u64,
+    },
+    /// The work is fine.
+    Pass {
+        #[arg(value_parser = crate::collab::parse_id)]
+        id: u64,
+        /// Remarks that need no action (`-` reads from stdin).
+        #[arg(default_value = "")]
+        note: String,
+    },
+    /// Something has to change first.
+    Changes {
+        #[arg(value_parser = crate::collab::parse_id)]
+        id: u64,
+        /// What and why (`-` reads from stdin).
+        findings: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum TaskCommand {
     /// Add a task.
     Add {
@@ -141,6 +172,9 @@ pub enum TaskCommand {
         /// The tab that should do it (it is told once the task can start).
         #[arg(long = "for")]
         to: Option<String>,
+        /// Roles that review the work before the task is done, e.g. quality,security
+        #[arg(long, default_value = "")]
+        review: String,
     },
     /// List the tasks.
     List {
@@ -161,7 +195,7 @@ pub enum TaskCommand {
         #[arg(value_parser = crate::collab::parse_id)]
         id: Option<u64>,
     },
-    /// Finish a task (`-` reads the result from stdin).
+    /// Finish a task, or hand it in if it gets reviewed (`-` reads the result from stdin).
     Done {
         #[arg(value_parser = crate::collab::parse_id)]
         id: u64,
@@ -189,11 +223,13 @@ fn to_task_op(cmd: TaskCommand) -> Result<TaskOp, String> {
             details,
             after,
             to,
+            review,
         } => TaskOp::Add {
             title,
             details: stdin_if_dash(details)?,
             after,
             to,
+            reviews: crate::roles::parse_list(&review)?,
         },
         TaskCommand::List { all, .. } => TaskOp::List { all },
         TaskCommand::Show { id } => TaskOp::Show { id },
@@ -232,6 +268,19 @@ fn to_op(cmd: Command) -> Result<Op, String> {
             body: stdin_if_dash(answer)?,
         },
         Command::Task(t) => Op::Task { task: to_task_op(t)? },
+        Command::Review(r) => Op::Review {
+            review: match r {
+                ReviewCommand::Show { id } => ReviewOp::Show { id },
+                ReviewCommand::Pass { id, note } => ReviewOp::Pass {
+                    id,
+                    text: stdin_if_dash(note)?,
+                },
+                ReviewCommand::Changes { id, findings } => ReviewOp::Changes {
+                    id,
+                    text: stdin_if_dash(findings)?,
+                },
+            },
+        },
         Command::Claim { paths, reason } => Op::Claim {
             paths,
             reason,

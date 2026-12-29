@@ -2,9 +2,9 @@
 //! board, file claims, roles, and tabs in their own git worktree.
 
 use super::*;
-use crate::collab::{Claim, Who, absolute};
+use crate::collab::{Claim, Outcome, TaskState, Who, absolute};
 use crate::event::WorktreeEvent;
-use crate::ipc::TaskOp;
+use crate::ipc::{ReviewOp, TaskOp};
 use crate::messaging::MsgKind;
 use crate::ui::dialogs::CloseWorktreeState;
 use crate::worktree;
@@ -44,6 +44,12 @@ impl App {
             .is_some_and(|p| p.message_header())
     }
 
+    /// An agent runs in the tab right now, so it can be told something.
+    pub(super) fn listens(&self, tab: &Tab) -> bool {
+        // Tabs in unit tests have no process.
+        (tab.is_running() || cfg!(test)) && self.runs_agent(tab)
+    }
+
     fn who(tab: &Tab) -> Who {
         Who {
             tab: Some(tab.id),
@@ -70,6 +76,18 @@ impl App {
                 task: TaskOp::List { all },
             } => return Some(self.list_tasks(wi, all)),
             Op::Task { task } => self.task_op(wi, ti, task),
+            Op::Review {
+                review: ReviewOp::Show { id },
+            } => match self.show_review(wi, ti, id, reply) {
+                Ok(()) => return None,
+                Err(e) => Err(e),
+            },
+            Op::Review {
+                review: ReviewOp::Pass { id, text },
+            } => self.judge(wi, ti, id, true, &text),
+            Op::Review {
+                review: ReviewOp::Changes { id, text },
+            } => self.judge(wi, ti, id, false, &text),
             Op::Claim { paths, reason, cwd } => {
                 let cwd = cwd.unwrap_or_else(|| ws.tabs[ti].cwd.clone());
                 Ok(self.claim_files(wi, me, &cwd, &paths, clean_role(&reason)))
@@ -103,11 +121,11 @@ impl App {
             },
             Op::Role { set: None } => Ok(match ws.tabs[ti].role.as_str() {
                 "" => "(no role; set one with: aiparty role \"<role>\")".into(),
-                r => r.into(),
+                r => format!("{r}{}", crate::roles::section(r)),
             }),
             Op::Role { set: Some(role) } => {
                 self.set_role(me, &role, false);
-                Ok("role saved".into())
+                Ok(format!("role saved{}", crate::roles::section(&role)))
             }
             _ => Err("not supported".into()),
         };
@@ -300,7 +318,7 @@ impl App {
         let Some(tab) = ws.tabs.iter().find(|t| Some(t.id) == to) else {
             return;
         };
-        if to != from && tab.is_running() && self.runs_agent(tab) && self.cfg.messaging.enabled {
+        if to != from && self.listens(tab) && self.cfg.messaging.enabled {
             let id = tab.id;
             self.enqueue(wi, NewMessage::new(from, id, body));
         }
@@ -318,12 +336,49 @@ impl App {
         s.push_str(&format!(
             "\nTake it with: aiparty task claim {id} — and when finished: aiparty task done {id} \"<result>\""
         ));
+        for b in t
+            .after
+            .iter()
+            .filter_map(|id| list.get(*id))
+            .filter(|b| !b.result.is_empty())
+        {
+            s.push_str(&format!("\nResult of task #{} ({}):\n{}", b.id, b.title, b.result));
+        }
+        if t.is_gated() {
+            s.push_str(if t.in_place {
+                "\nIt gets reviewed: name every file you changed in the result, then wait for the findings."
+            } else {
+                "\nIt gets reviewed: commit your work before that, then wait for the findings."
+            });
+        }
         (t.owner.as_ref().and_then(|o| o.tab), s)
+    }
+
+    /// Tell the tab a task is meant for that it can start.
+    pub(super) fn tell_of_task(&mut self, wi: usize, id: u64) {
+        let (to, body) = self.task_for_you(wi, id);
+        self.task_notice(wi, None, to, body);
     }
 
     /// Finish a task (`who`: the tab, or None = the user) and tell those concerned.
     pub fn finish_task(&mut self, wi: usize, id: u64, who: Option<TabId>, result: &str) -> Result<String, String> {
+        let reviewed = |t: &crate::collab::Task| t.is_gated() && t.state != TaskState::Done;
+        if let Some(who) = who.filter(|_| self.workspaces[wi].tasks.get(id).is_some_and(reviewed)) {
+            return self.hand_in(wi, id, who, result);
+        }
         let ready = self.workspaces[wi].tasks.done(id, who, result)?;
+        let task = self.workspaces[wi].tasks.get(id);
+        let mine = task.filter(|t| who.is_some() && t.by.tab.is_none() && ready.is_empty());
+        if let Some(title) = mine.map(|t| t.title.clone()) {
+            let hint = self.keymap.hint(Action::TaskBoard);
+            let body = format!("its result is on the task board ({hint})");
+            self.tell_user(who, NotifyKind::Finished, &format!("Done: {title}"), &body);
+        }
+        Ok(self.task_finished(wi, id, who, ready))
+    }
+
+    /// Tell those concerned that a task is done and `ready` can start.
+    fn task_finished(&mut self, wi: usize, id: u64, who: Option<TabId>, ready: Vec<u64>) -> String {
         self.tasks_changed();
         let mut text = format!("task #{id} is done");
         if !ready.is_empty() {
@@ -340,7 +395,366 @@ impl App {
             let (to, body) = self.task_for_you(wi, r);
             self.task_notice(wi, who, to, body);
         }
+        text
+    }
+
+    // --------------------------------------------------------------- reviews
+
+    /// A tab finished a task that gets reviewed.
+    fn hand_in(&mut self, wi: usize, id: u64, who: TabId, result: &str) -> Result<String, String> {
+        let ws = &mut self.workspaces[wi];
+        ws.tasks.can_hand_in(id, who)?;
+        let tab = ws.tabs.iter().find(|t| t.id == who).ok_or("the tab is gone")?;
+        let in_place = ws.tasks.get(id).is_some_and(|t| t.in_place);
+        let work = match &tab.worktree {
+            Some(wt) => wt.hand_in()?,
+            // Where its workflow runs, even if the agent went elsewhere since.
+            None if in_place => worktree::Work::in_place(tab.helper_for.as_ref().unwrap_or(&tab.cwd)),
+            None => return Err("this tab has no git worktree of its own, so its work can't be reviewed".into()),
+        };
+        let what = match work.worktree {
+            Some(_) => format!(" at commit {}. Leave the branch alone", work.short_commit()),
+            None => ". Leave the files alone".to_string(),
+        };
+        ws.tasks.hand_in(id, who, result, work)?;
+        self.tasks_changed();
+        self.ask_reviewers();
+        let ws = &self.workspaces[wi];
+        let task = ws.tasks.get(id).ok_or("no such task")?;
+        let missing: Vec<&str> = task
+            .reviews
+            .iter()
+            .map(|r| r.role.as_str())
+            .filter(|role| self.reviewer_for(ws, task, role).is_none())
+            .collect();
+        let mut text = format!("task #{id} is in review{what} and stop here: the findings arrive as a message.");
+        if !missing.is_empty() {
+            let missing = missing.join(", ");
+            text.push_str(&format!(
+                "\nNo running agent has the role {missing} yet; the user was told."
+            ));
+            self.notifier.toast(
+                &format!("Task #{id} waits for a reviewer"),
+                &format!("open a tab with the role {missing}"),
+                Level::Warning,
+            );
+        }
         Ok(text)
+    }
+
+    /// Ask a tab for each review nobody was asked for yet. This also runs on
+    /// every tick, so a reviewer opened later gets its share.
+    pub(super) fn ask_reviewers(&mut self) {
+        if !self.cfg.messaging.enabled {
+            return;
+        }
+        let mut asked = vec![];
+        for (wi, ws) in self.workspaces.iter().enumerate() {
+            for t in ws.tasks.tasks.iter() {
+                if t.state != TaskState::Review || t.is_checking() {
+                    continue;
+                }
+                let owner = t.owner.as_ref().and_then(|o| o.tab);
+                for r in t.reviews.iter().filter(|r| r.by.is_none() && r.verdict.is_none()) {
+                    if let Some(tab) = self.reviewer_for(ws, t, &r.role) {
+                        asked.push((wi, t.id, r.role.clone(), owner, Self::who(tab)));
+                    }
+                }
+            }
+        }
+        for (wi, id, role, owner, who) in asked {
+            let Some(t) = self.workspaces[wi].tasks.tasks.iter_mut().find(|t| t.id == id) else {
+                continue;
+            };
+            let again = t.failed > 0;
+            for r in t.reviews.iter_mut().filter(|r| r.role == role) {
+                r.by = Some(who.clone());
+                r.reminded = 0;
+            }
+            let body = self.review_request(wi, id, &role, who.tab, again);
+            self.tasks_changed();
+            self.task_notice(wi, owner, who.tab, body);
+        }
+    }
+
+    /// What a reviewer is asked. Each request has its own tag for the blocks of a
+    /// sandboxed agent: a block runs once, so in the next round the same one wouldn't.
+    fn review_request(&self, wi: usize, id: u64, role: &str, tab: Option<TabId>, again: bool) -> String {
+        let ws = &self.workspaces[wi];
+        let title = ws.tasks.get(id).map_or("", |t| &t.title);
+        let sandboxed = ws
+            .tabs
+            .iter()
+            .find(|t| Some(t.id) == tab)
+            .and_then(|t| self.cfg.profile(t.effective_profile()))
+            .is_some_and(|p| p.sandboxed);
+        let how = if sandboxed {
+            let tag = self.next_msg_id + 1;
+            format!(
+                "You can't run commands, so use blocks as in your briefing, each marker alone on its line, with exactly \
+                 these words after the key.\nSee the work with the block: review show {id} #{tag}\n\
+                 Its result arrives as a message. Then decide with the block: review pass {id} #{tag}\n\
+                 or, with the findings as its text: review changes {id} #{tag}"
+            )
+        } else {
+            format!(
+                "See the work with: aiparty review show {id}\n\
+                 Then decide with: aiparty review pass {id} \"<notes>\" or: aiparty review changes {id} \"<findings>\""
+            )
+        };
+        let again = if again { " again" } else { "" };
+        format!("Task #{id} needs your {role} review{again}: {title}\n{how}")
+    }
+
+    /// A reviewer that went quiet without a verdict would hold up its task for
+    /// good: remind it, and if that doesn't help, tell the user.
+    pub(super) fn remind_reviewers(&mut self, now: Instant) {
+        const QUIET: Duration = Duration::from_secs(60);
+        const REMINDERS: u8 = 2;
+        if !self.cfg.messaging.enabled {
+            return;
+        }
+        let mut quiet = vec![];
+        for (wi, ws) in self.workspaces.iter().enumerate() {
+            for t in ws.tasks.tasks.iter() {
+                if t.state != TaskState::Review || t.is_checking() {
+                    continue;
+                }
+                for r in t.reviews.iter() {
+                    let by = r.by.as_ref().filter(|_| r.verdict.is_none() && r.reminded <= REMINDERS);
+                    let Some(tab) = by.and_then(|w| ws.tabs.iter().find(|t| Some(t.id) == w.tab)) else {
+                        continue;
+                    };
+                    let output = tab.session.as_ref().and_then(|s| s.last_output());
+                    let recent = [output, tab.last_input, tab.last_delivery]
+                        .into_iter()
+                        .flatten()
+                        .any(|t| now.saturating_duration_since(t) < QUIET);
+                    let pending = |m: &Message| m.to == tab.id && m.state.is_pending();
+                    if tab.status == AgentStatus::Idle
+                        && self.listens(tab)
+                        && tab.away.is_none()
+                        && !recent
+                        && !ws.messages.iter().any(pending)
+                    {
+                        quiet.push((wi, t.id, r.role.clone(), tab.id, tab.title.clone(), r.reminded));
+                    }
+                }
+            }
+        }
+        for (wi, id, role, tab, title, reminded) in quiet {
+            if let Some(t) = self.workspaces[wi].tasks.tasks.iter_mut().find(|t| t.id == id) {
+                for r in t.reviews.iter_mut().filter(|r| r.role == role) {
+                    r.reminded += 1;
+                }
+            }
+            if reminded < REMINDERS {
+                tracing::info!("tab {tab}: reminded of its {role} review of task #{id}");
+                let body = self.review_request(wi, id, &role, Some(tab), false);
+                self.enqueue_result(wi, tab, format!("[aiparty] Your verdict is still missing. {body}"));
+            } else {
+                self.tell_user(
+                    Some(tab),
+                    NotifyKind::NeedsInput,
+                    &format!("The {role} review of task #{id} is stuck"),
+                    &format!("{title} went quiet without a verdict; look at its tab"),
+                );
+            }
+        }
+    }
+
+    /// The task and its diff, from a thread: git may be slow.
+    fn show_review(&self, wi: usize, ti: usize, id: u64, reply: &Sender<Response>) -> Result<(), String> {
+        let ws = &self.workspaces[wi];
+        let t = ws.tasks.get(id).ok_or_else(|| format!("there is no task #{id}"))?;
+        let work = t
+            .work
+            .clone()
+            .ok_or_else(|| format!("nothing was handed in for task #{id} yet"))?;
+        let mut text = format!(
+            "{}\n\nThe work is {}in {}",
+            ws.tasks.full(t),
+            match &work.worktree {
+                Some(w) => format!("commit {} on branch {}, ", work.short_commit(), w.branch),
+                None => String::new(),
+            },
+            work.path().display()
+        );
+        let role = crate::roles::name(&ws.tabs[ti].role);
+        let mine = t.reviews.iter().find(|r| Some(&r.role) == role.as_ref());
+        if let Some(r) = mine.filter(|r| !r.before.is_empty()) {
+            text.push_str(&format!("\n\nLast time you asked for:\n{}", r.before));
+        }
+        let reply = reply.clone();
+        std::thread::spawn(move || {
+            let _ = reply.send(match work.diff() {
+                Ok(d) => Response::ok(format!("{text}\n\n{d}")),
+                Err(e) => Response::err(e),
+            });
+        });
+        Ok(())
+    }
+
+    fn judge(&mut self, wi: usize, ti: usize, id: u64, pass: bool, text: &str) -> Result<String, String> {
+        let ws = &mut self.workspaces[wi];
+        let who = Self::who(&ws.tabs[ti]);
+        let me = ws.tabs[ti].id;
+        let role = crate::roles::name(&ws.tabs[ti].role);
+        ws.tasks.can_judge(id, me, role.as_deref())?;
+        let task = ws.tasks.get(id).cloned().ok_or("no such task")?;
+        let owner = task.owner.as_ref().and_then(|o| o.tab);
+        // A verdict is about what was handed in, not about what came after.
+        if task.work.as_ref().map(|w| w.moved()).transpose()?.unwrap_or(false) {
+            self.task_notice(
+                wi,
+                Some(me),
+                owner,
+                format!(
+                    "The branch of task #{id} changed while it was in review, so the verdict didn't count. Hand it in again with: aiparty task done {id} \"<result>\""
+                ),
+            );
+            return Err(format!(
+                "the branch changed since task #{id} was handed in, so this doesn't count; its owner was told to hand it in again, and you will be asked then"
+            ));
+        }
+        let outcome = ws.tasks.judge(id, who, role.as_deref(), pass, text)?;
+        self.tasks_changed();
+        Ok(self.settle(wi, &task, Some(me), outcome))
+    }
+
+    /// Tell those concerned what a verdict (of `from`, or of the checks) led to.
+    pub(super) fn settle(
+        &mut self,
+        wi: usize,
+        task: &crate::collab::Task,
+        from: Option<TabId>,
+        outcome: Outcome,
+    ) -> String {
+        let id = task.id;
+        let owner = task.owner.as_ref().and_then(|o| o.tab);
+        let gate = if from.is_some() { "reviews" } else { "checks" };
+        match outcome {
+            Outcome::Waiting(n) => format!("saved; {n} other review(s) of task #{id} still to come"),
+            Outcome::Passed(ready) => {
+                if let Some(to) = owner.filter(|_| owner != task.by.tab) {
+                    self.verdict_notice(wi, from, Some(to), format!("Task #{id} passed its {gate} and is done."));
+                }
+                let text = self.task_finished(wi, id, from, ready);
+                let work = self.workspaces[wi].tasks.get(id).and_then(|t| t.work.as_ref());
+                let next = match work {
+                    Some(w) => match &w.worktree {
+                        Some(wt) => format!("{} is ready to merge: close its tab and choose Merge", wt.branch),
+                        None => format!("the work is in {}", tildify(w.path())),
+                    },
+                    None => String::new(),
+                };
+                self.tell_user(
+                    owner,
+                    NotifyKind::Finished,
+                    &format!("Task #{id} passed its {gate}"),
+                    &next,
+                );
+                text
+            }
+            Outcome::Changes(findings) => {
+                let stuck = self.workspaces[wi].tasks.get(id).is_some_and(|t| t.is_stuck());
+                let next = if stuck {
+                    "It was sent back too often. Stop here: the user decides how to go on.".to_string()
+                } else {
+                    format!(
+                        "Fix what is blocking{}, and hand it in again with: aiparty task done {id} \"<result>\" (say there which findings you disagree with, and why)",
+                        if task.in_place { "" } else { ", commit" }
+                    )
+                };
+                let body = format!(
+                    "Task #{id} ({}) isn't done yet: its {gate} ask for changes.\n\n{findings}\n\n{next}",
+                    task.title
+                );
+                self.verdict_notice(wi, from, owner, body);
+                if stuck {
+                    let hint = self.keymap.hint(Action::TaskBoard);
+                    self.tell_user(
+                        owner,
+                        NotifyKind::NeedsInput,
+                        &format!("Task #{id} needs you"),
+                        &format!("it was sent back too often; decide on the task board ({hint})"),
+                    );
+                }
+                format!("saved; task #{id} goes back to its owner")
+            }
+        }
+    }
+
+    /// From a reviewer, or (the checks have no tab) from aiparty itself.
+    fn verdict_notice(&mut self, wi: usize, from: Option<TabId>, to: Option<TabId>, body: String) {
+        if from.is_some() {
+            return self.task_notice(wi, from, to, body);
+        }
+        let tab = self.workspaces[wi].tabs.iter().find(|t| Some(t.id) == to);
+        if let Some(id) = tab.filter(|t| self.listens(t)).map(|t| t.id) {
+            self.enqueue_result(wi, id, format!("[aiparty] {body}"));
+        }
+    }
+
+    /// Notify the user about a tab's task. At least a toast, even if that tab
+    /// is on screen or just notified about something else.
+    fn tell_user(&mut self, tab: Option<TabId>, kind: NotifyKind, title: &str, body: &str) {
+        let r = Request {
+            tab: tab.unwrap_or(0),
+            kind,
+            visible: false,
+            profile_notify: true,
+            title,
+            body,
+        };
+        let level = if kind == NotifyKind::Finished {
+            Level::Success
+        } else {
+            Level::Warning
+        };
+        if self.notifier.notify(&self.cfg.notifications, r).none() && !self.notifier.dnd {
+            self.notifier.toast(title, body, level);
+        }
+    }
+
+    /// The user lets the owner of a stuck task try again.
+    pub fn allow_rounds(&mut self, wi: usize, id: u64) -> Result<(), String> {
+        let tasks = &mut self.workspaces[wi].tasks;
+        tasks.allow_rounds(id)?;
+        let owner = tasks.get(id).and_then(|t| t.owner.as_ref()).and_then(|o| o.tab);
+        self.tasks_changed();
+        self.task_notice(
+            wi,
+            None,
+            owner,
+            format!("Go on with task #{id}: fix what its reviews found and hand it in again."),
+        );
+        Ok(())
+    }
+
+    /// A warning if merging `wt` would bring in work its task's reviewers haven't passed.
+    pub fn unreviewed(&self, wt: &worktree::Worktree) -> Option<String> {
+        let tasks = self.workspaces.iter().flat_map(|w| &w.tasks.tasks);
+        let tabs = || self.workspaces.iter().flat_map(|w| &w.tabs);
+        let tab = tabs().find(|t| t.worktree.as_ref() == Some(wt)).map(|t| t.id);
+        let taken = |t: &crate::collab::Task| {
+            t.state == TaskState::Claimed && tab.is_some() && t.owner.as_ref().is_some_and(|o| o.tab == tab)
+        };
+        let task = tasks
+            .filter(|t| t.is_gated())
+            .filter(|t| {
+                taken(t)
+                    || t.work
+                        .as_ref()
+                        .and_then(|w| w.worktree.as_ref())
+                        .is_some_and(|w| w.path == wt.path)
+            })
+            .max_by_key(|t| t.updated)?;
+        if task.state != TaskState::Done {
+            return Some(format!("Task #{} hasn't passed its reviews.", task.id));
+        }
+        let moved = task.work.as_ref().is_some_and(|w| w.moved().unwrap_or(false));
+        moved.then(|| format!("It has commits from after the review of task #{}.", task.id))
     }
 
     pub fn tasks_changed(&mut self) {
@@ -358,6 +772,7 @@ impl App {
                 details,
                 after,
                 to,
+                reviews,
             } => {
                 let owner = match to {
                     Some(q) => {
@@ -370,11 +785,18 @@ impl App {
                         if !agent {
                             return Err(format!("no agent runs in {}", tab.title));
                         }
+                        if !reviews.is_empty() && tab.worktree.is_none() && !worktree::no_history(&tab.cwd) {
+                            return Err(format!(
+                                "{} has no git worktree of its own, so its work can't be reviewed",
+                                tab.title
+                            ));
+                        }
                         Some(Self::who(tab))
                     }
                     None => None,
                 };
                 let id = ws.tasks.add(&title, &details, after, owner, me)?;
+                ws.tasks.set_reviews(id, &reviews)?;
                 let blocked = ws.tasks.get(id).is_some_and(|t| !ws.tasks.blocked_by(t).is_empty());
                 let line = ws.tasks.get(id).map(|t| ws.tasks.line(t)).unwrap_or_default();
                 if !blocked {
@@ -384,7 +806,13 @@ impl App {
                 format!("added {line}")
             }
             TaskOp::Claim { id } => {
-                let id = ws.tasks.claim(id, me)?;
+                let own = ws.tabs[ti].worktree.is_some();
+                // Without git history there can't be a branch.
+                let in_place = !own && worktree::no_history(&ws.tabs[ti].cwd);
+                let id = ws.tasks.claim(id, me, own || in_place)?;
+                if in_place {
+                    ws.tasks.set_in_place(id);
+                }
                 let t = ws.tasks.get(id).map(|t| ws.tasks.full(t)).unwrap_or_default();
                 format!("task #{id} is yours\n{t}")
             }
@@ -500,6 +928,9 @@ impl App {
             return;
         }
         tab.role = role.clone();
+        self.workspaces[wi]
+            .tasks
+            .drop_reviewer(id, crate::roles::name(&role).as_deref());
         self.mark_state_dirty();
         self.dirty = true;
         if tell && !role.is_empty() {
@@ -507,9 +938,38 @@ impl App {
                 wi,
                 None,
                 Some(id),
-                format!("Your role in this workspace is now: {role}"),
+                format!(
+                    "Your role in this workspace is now: {role}{}",
+                    crate::roles::section(&role)
+                ),
             );
         }
+    }
+
+    fn role_tabs(&self, name: &str) -> Vec<(usize, TabId)> {
+        let all = self.workspaces.iter().enumerate();
+        all.flat_map(|(wi, w)| w.tabs.iter().map(move |t| (wi, t)))
+            .filter(|(_, t)| self.listens(t) && crate::roles::name(&t.role).as_deref() == Some(name))
+            .map(|(wi, t)| (wi, t.id))
+            .collect()
+    }
+
+    /// How many running agents have this role.
+    pub fn tabs_with_role(&self, name: &str) -> usize {
+        self.role_tabs(name).len()
+    }
+
+    /// Send a role's instructions to the agents that have it. Returns how many.
+    pub fn tell_role(&mut self, name: &str) -> usize {
+        let Some(brief) = crate::roles::brief(name) else {
+            return 0;
+        };
+        let tabs = self.role_tabs(name);
+        for (wi, id) in &tabs {
+            let body = format!("The instructions for your role ({name}) changed. They are now:\n{brief}");
+            self.task_notice(*wi, None, Some(*id), body);
+        }
+        tabs.len()
     }
 
     // ------------------------------------------------------------- worktrees
@@ -562,7 +1022,7 @@ impl App {
             WorktreeEvent::Merged(id, Ok(into)) => {
                 let Some((wi, ti)) = self.locate(id) else { return };
                 let wt = self.workspaces[wi].tabs[ti].worktree.clone();
-                self.close_tab(id);
+                self.close_with_helpers(id);
                 if let Some(wt) = wt {
                     self.notifier.toast(
                         &format!("Merged {}", wt.branch),
@@ -630,7 +1090,7 @@ impl App {
     pub fn delete_worktree(&mut self, id: TabId) {
         let Some((wi, ti)) = self.locate(id) else { return };
         let wt = self.workspaces[wi].tabs[ti].worktree.clone();
-        self.close_tab(id);
+        self.close_with_helpers(id);
         if let Some(wt) = wt {
             self.remove_worktree(wt, true);
         }
@@ -656,7 +1116,7 @@ impl App {
         self.workspaces
             .iter()
             .flat_map(|w| &w.tabs)
-            .filter(|t| t.id != id && t.cwd.starts_with(&wt.path))
+            .filter(|t| t.id != id && t.cwd.starts_with(&wt.path) && t.helper_for.as_ref() != Some(&wt.path))
             .count()
     }
 
@@ -801,6 +1261,137 @@ mod tests {
         app.set_message_state(0, 3, &wait, MsgState::Rejected);
         app.hand_over_answers(Instant::now());
         assert!(rx.try_recv().unwrap().text.contains("rejected"));
+    }
+
+    #[test]
+    fn reviews_send_work_back_until_it_passes() {
+        let root = std::env::temp_dir().join(format!("aiparty-review-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("proj");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let id = [
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            let out = std::process::Command::new("git")
+                .args(id)
+                .args(args)
+                .current_dir(dir)
+                .output();
+            out.is_ok_and(|o| o.status.success())
+        };
+        if !git(&repo, &["init", "-q"]) {
+            return; // no git here
+        }
+        assert!(git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]));
+        let (wt, cwd) = worktree::create(&repo, "x", &root.join("wt")).unwrap();
+        let commit = |text: &str| {
+            std::fs::write(wt.path.join("a.txt"), text).unwrap();
+            assert!(git(&wt.path, &["add", "-A"]) && git(&wt.path, &["commit", "-q", "-m", text]));
+        };
+
+        let (mut app, ids) = app();
+        app.workspaces[0].tabs[0].worktree = Some(wt.clone());
+        app.workspaces[0].tabs[0].cwd = cwd;
+        let task = |app: &mut App, tab: TabId, task: TaskOp| call(app, tab, Op::Task { task }).0.unwrap();
+        let review = |app: &mut App, tab: TabId, review: ReviewOp| call(app, tab, Op::Review { review });
+        let pass = |app: &mut App, tab: TabId| {
+            let text = String::new();
+            review(app, tab, ReviewOp::Pass { id: 1, text }).0.unwrap()
+        };
+        let told = |app: &App, tab: TabId| {
+            let all = app.workspaces[0].messages.iter().filter(|m| m.to == tab);
+            all.map(|m| m.body.clone()).collect::<Vec<_>>()
+        };
+        let done = || TaskOp::Done {
+            id: 1,
+            result: "did it".into(),
+        };
+        let add = |to: &str| TaskOp::Add {
+            title: "do it".into(),
+            details: String::new(),
+            after: vec![],
+            to: Some(to.into()),
+            reviews: vec!["quality".into(), "security".into()],
+        };
+        assert!(task(&mut app, ids[1], add("c")).text.contains("no git worktree"));
+        assert!(task(&mut app, ids[1], add("a")).ok);
+        assert!(!task(&mut app, ids[2], TaskOp::Claim { id: Some(1) }).ok);
+        assert!(task(&mut app, ids[0], TaskOp::Claim { id: None }).ok);
+        assert!(app.unreviewed(&wt).unwrap().contains("hasn't passed"));
+
+        // b has the role; nobody does security yet.
+        app.set_role(ids[1], "Quality: the parser", false);
+        assert!(task(&mut app, ids[0], done()).text.contains("no commits"));
+        commit("one");
+        let r = task(&mut app, ids[0], done());
+        assert!(r.ok && r.text.contains("has the role security"), "{}", r.text);
+        assert!(told(&app, ids[1])[0].contains("needs your quality review"));
+        assert!(told(&app, ids[2]).is_empty());
+        app.set_role(ids[2], "security", false);
+        app.ask_reviewers();
+        app.ask_reviewers();
+        assert_eq!(told(&app, ids[2]).len(), 1);
+
+        // Quiet reviewers are reminded, one at work isn't, and then the user is told.
+        let soon = Instant::now();
+        for t in &mut app.workspaces[0].tabs {
+            t.status = crate::pty::status::AgentStatus::Idle;
+            t.last_delivery = Some(soon);
+        }
+        let quiet = |app: &mut App, secs: u64| {
+            for m in &mut app.workspaces[0].messages {
+                m.state = MsgState::Delivered;
+            }
+            app.remind_reviewers(soon + Duration::from_secs(secs));
+            told(app, ids[2]).len()
+        };
+        assert_eq!(quiet(&mut app, 30), 1);
+        app.workspaces[0].tabs[1].status = crate::pty::status::AgentStatus::Working;
+        assert_eq!(quiet(&mut app, 61), 2);
+        assert_eq!(told(&app, ids[1]).len(), 1);
+        app.remind_reviewers(soon + Duration::from_secs(200)); // not delivered yet
+        assert_eq!(told(&app, ids[2]).len(), 2);
+        assert_eq!(
+            (quiet(&mut app, 122), quiet(&mut app, 183), quiet(&mut app, 244)),
+            (3, 3, 3)
+        );
+        assert!(told(&app, ids[2])[1].contains("still missing"));
+
+        let (r, rx) = review(&mut app, ids[1], ReviewOp::Show { id: 1 });
+        assert!(r.is_none());
+        let shown = rx.recv_timeout(Duration::from_secs(20)).unwrap().text;
+        assert!(shown.contains("+one") && shown.contains("did it"), "{shown}");
+
+        // The owner hears of it once, when all verdicts are in.
+        assert!(pass(&mut app, ids[1]).text.contains("1 other review"));
+        let before = told(&app, ids[0]).len();
+        let changes = ReviewOp::Changes {
+            id: 1,
+            text: "a hole".into(),
+        };
+        assert!(review(&mut app, ids[2], changes).0.unwrap().ok);
+        assert_eq!(told(&app, ids[0]).len(), before + 1);
+        assert!(told(&app, ids[0])[before].contains("a hole"));
+
+        // Commits made during the review make a verdict worthless.
+        commit("two");
+        assert!(task(&mut app, ids[0], done()).ok);
+        assert!(told(&app, ids[2])[3].contains("review again"));
+        commit("three");
+        assert!(pass(&mut app, ids[1]).text.contains("changed since"));
+        assert!(task(&mut app, ids[0], done()).ok);
+        assert!(pass(&mut app, ids[1]).ok && pass(&mut app, ids[2]).ok);
+        assert_eq!(app.workspaces[0].tasks.get(1).unwrap().state, TaskState::Done);
+        assert_eq!(app.unreviewed(&wt), None);
+        commit("four");
+        assert!(app.unreviewed(&wt).unwrap().contains("after the review"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

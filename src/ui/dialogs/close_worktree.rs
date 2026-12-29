@@ -10,6 +10,10 @@ pub struct CloseWorktreeState {
     pub pending: Result<Pending, String>,
     /// Other tabs working in the worktree: it has to stay.
     pub others: usize,
+    /// Tabs a workflow opened for it, which close with the worktree.
+    pub helpers: usize,
+    /// Its work wasn't (all) reviewed as its task wants.
+    pub unreviewed: Option<String>,
     pub selected: usize,
 }
 
@@ -25,6 +29,8 @@ impl CloseWorktreeState {
             branch: wt.branch.clone(),
             pending: wt.pending(),
             others: app.others_in_worktree(tab),
+            helpers: app.helpers_of(tab).len(),
+            unreviewed: app.unreviewed(wt),
             selected: 0,
         }
     }
@@ -105,7 +111,7 @@ pub fn render_close_worktree(f: &mut Frame, app: &App, s: &CloseWorktreeState) {
     let t = &app.theme;
     let area = crate::ui::centered(crate::ui::overlay_screen(app, f.area()), 72, 10);
     let inner = crate::ui::dialog_frame(f, app, area, &format!("Close '{}'", s.title), true);
-    let [state, _, list, note, footer] = Layout::vertical([
+    let [state, review, list, note, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(3),
@@ -119,6 +125,9 @@ pub fn render_close_worktree(f: &mut Frame, app: &App, s: &CloseWorktreeState) {
         _ => format!("Branch {} has nothing that isn't merged.", s.branch),
     };
     f.render_widget(Paragraph::new(Span::styled(text, Style::new().fg(t.fg))), state);
+    if let Some(w) = &s.unreviewed {
+        f.render_widget(Paragraph::new(Span::styled(w, Style::new().fg(t.warning))), review);
+    }
     let items: Vec<ListItem> = s
         .options()
         .into_iter()
@@ -138,6 +147,15 @@ pub fn render_close_worktree(f: &mut Frame, app: &App, s: &CloseWorktreeState) {
             s.others
         );
         error_line(f, app, note, &Some(msg));
+    } else if s.helpers > 0 {
+        let msg = format!(
+            "Merging or deleting also closes the {} other tab(s) of its workflow.",
+            s.helpers
+        );
+        f.render_widget(
+            Paragraph::new(Span::styled(msg, Style::new().fg(t.muted).italic())),
+            note,
+        );
     }
     crate::ui::footer(f, t, footer, &close_worktree_hints());
 }

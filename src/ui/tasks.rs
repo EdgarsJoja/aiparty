@@ -18,6 +18,8 @@ pub struct TasksState {
     selected: usize,
     /// The title of a task being added.
     pub adding: Option<TextInput>,
+    /// The reviews of a task being changed.
+    pub reviews: Option<(u64, TextInput)>,
 }
 
 /// Unfinished tasks in order, then the finished ones, newest first.
@@ -33,6 +35,9 @@ pub fn hints(app: &App, s: &TasksState) -> Vec<super::Hint> {
     if s.adding.is_some() {
         return super::hints(&[("Enter", "add"), ("Esc", "cancel")]);
     }
+    if s.reviews.is_some() {
+        return super::hints(&[("Enter", "save"), ("Esc", "cancel")]);
+    }
     let mut v = vec![];
     let list = rows(app);
     if list.len() > 1 {
@@ -41,7 +46,13 @@ pub fn hints(app: &App, s: &TasksState) -> Vec<super::Hint> {
     v.push(("n", "new task"));
     if let Some(t) = list.get(s.selected.min(list.len().saturating_sub(1))) {
         if t.state != TaskState::Done {
-            v.push(("x", "mark done"));
+            if t.is_stuck() {
+                v.push(("r", "let it try again"));
+            }
+            v.push(("x", if !t.is_gated() { "mark done" } else { "accept" }));
+            if t.state != TaskState::Review {
+                v.push(("v", "reviews"));
+            }
             if t.owner.is_some() {
                 v.push(("u", "free it"));
             }
@@ -75,6 +86,26 @@ pub fn handle_key(app: &mut App, s: &mut TasksState, key: KeyEvent) -> ModeResul
         }
         return ModeResult::Keep;
     }
+    if let Some((id, input)) = &mut s.reviews {
+        match key.code {
+            KeyCode::Esc => s.reviews = None,
+            KeyCode::Enter => {
+                let saved =
+                    crate::roles::parse_list(&input.value).and_then(|r| app.workspaces[wi].tasks.set_reviews(*id, &r));
+                match saved {
+                    Ok(()) => {
+                        s.reviews = None;
+                        app.tasks_changed();
+                    }
+                    Err(e) => app.notifier.toast("Can't do that", &e, Level::Warning),
+                }
+            }
+            _ => {
+                input.handle(&key);
+            }
+        }
+        return ModeResult::Keep;
+    }
     let ids: Vec<u64> = rows(app).iter().map(|t| t.id).collect();
     s.selected = s.selected.min(ids.len().saturating_sub(1));
     let id = ids.get(s.selected).copied();
@@ -89,6 +120,18 @@ pub fn handle_key(app: &mut App, s: &mut TasksState, key: KeyEvent) -> ModeResul
         KeyCode::Char('x') => {
             if let Some(id) = id {
                 result = app.finish_task(wi, id, None, "").map(|_| ());
+            }
+        }
+        KeyCode::Char('r') => {
+            if let Some(id) = id {
+                result = app.allow_rounds(wi, id);
+            }
+        }
+        KeyCode::Char('v') => {
+            let task = id.and_then(|id| app.workspaces[wi].tasks.get(id));
+            if let Some(t) = task.filter(|t| !matches!(t.state, TaskState::Done | TaskState::Review)) {
+                let now: Vec<&str> = t.reviews.iter().map(|r| r.role.as_str()).collect();
+                s.reviews = Some((t.id, TextInput::new(now.join(", "))));
             }
         }
         KeyCode::Char('u') => {
@@ -137,10 +180,15 @@ pub fn render(f: &mut Frame, app: &App, s: &TasksState) {
     let block = pane(format!("Tasks ({open} open)"), true);
     let list_area = block.inner(left);
     f.render_widget(block, left);
-    let list_area = match &s.adding {
-        Some(input) => {
+    let typing = match (&s.adding, &s.reviews) {
+        (Some(input), _) => Some((input, "title of the new task")),
+        (_, Some((_, input))) => Some((input, "reviewed by: quality, security (empty = nobody)")),
+        _ => None,
+    };
+    let list_area = match typing {
+        Some((input, hint)) => {
             let row = Rect::new(list_area.x, list_area.y, list_area.width, 1.min(list_area.height));
-            input.render(f, row, t, true, "title of the new task");
+            input.render(f, row, t, true, hint);
             Rect::new(
                 list_area.x,
                 list_area.y + row.height,
@@ -165,7 +213,9 @@ pub fn render(f: &mut Frame, app: &App, s: &TasksState) {
                 let blocked = !ws.tasks.blocked_by(task).is_empty();
                 let (icon, color) = match task.state {
                     TaskState::Done => ("✓", t.success),
+                    TaskState::Claimed if task.is_stuck() => ("!", t.warning),
                     TaskState::Claimed => ("●", t.info),
+                    TaskState::Review => ("◎", t.warning),
                     TaskState::Open if blocked => ("◌", t.muted),
                     TaskState::Open => ("○", t.accent),
                 };

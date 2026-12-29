@@ -9,11 +9,11 @@ expression: screen(&app)
 │                                                                                                  │
 │             ╭ Close 'feat/login' ──────────────────────────────────────────────────╮             │
 │             │ Branch feat/login has 2 uncommitted changes and 1 unmerged commit.   │             │
-│             │                                                                      │             │
+│             │ Task #3 hasn't passed its reviews.                                   │             │
 │             │  Keep the worktree and its branch                                    │             │
 │             │ ▌Merge feat/login into main, then delete the worktree                │             │
 │             │  Delete the worktree without merging                                 │             │
-│             │                                                                      │             │
+│             │ Merging or deleting also closes the 2 other tab(s) of its workflow.  │             │
 │             │                                                                      │             │
 │             │ ↑↓ choose  Enter close the tab  v view the changes  Esc cancel       │             │
 │             ╰──────────────────────────────────────────────────────────────────────╯             │

@@ -72,6 +72,9 @@ pub enum Op {
     Task {
         task: TaskOp,
     },
+    Review {
+        review: ReviewOp,
+    },
     /// `cwd`: what relative paths are relative to (None = the tab's folder).
     Claim {
         paths: Vec<String>,
@@ -102,6 +105,9 @@ pub enum TaskOp {
         details: String,
         after: Vec<u64>,
         to: Option<String>,
+        /// The roles that review it before it is done.
+        #[serde(default)]
+        reviews: Vec<String>,
     },
     List {
         all: bool,
@@ -123,6 +129,15 @@ pub enum TaskOp {
         id: u64,
     },
     Clear,
+}
+
+/// About task `id`, which was handed in for review.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewOp {
+    Show { id: u64 },
+    Pass { id: u64, text: String },
+    Changes { id: u64, text: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -196,7 +211,7 @@ fn serve(stream: UnixStream, tx: Sender<AppEvent>) -> std::io::Result<()> {
                 Op::Wait { timeout_s, .. } | Op::Ask { timeout_s, .. } => {
                     Duration::from_secs(timeout_s.saturating_add(5))
                 }
-                Op::Diff { .. } => Duration::from_secs(120),
+                Op::Diff { .. } | Op::Review { .. } => Duration::from_secs(120),
                 _ => Duration::from_secs(15),
             };
             asker = matches!(req.op, Op::Ask { .. }).then_some(req.caller_tab);

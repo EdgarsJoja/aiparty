@@ -10,19 +10,24 @@ use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 
 use super::dialogs::ProfileEditorState;
 use super::input::TextInput;
+use super::roles::{self, RolesState};
 use crate::action::Action;
 use crate::app::{App, Mode, ModeResult};
 use crate::config::{AgentProfile, BorderStyle};
 use crate::keymap::{Chord, Keymap};
 
-pub const CATEGORIES: [&str; 6] = [
+pub const CATEGORIES: [&str; 7] = [
     "General",
     "Notifications",
     "Messaging",
     "Appearance",
     "Agent profiles",
+    "Roles",
     "Keybindings",
 ];
+
+/// This category has its own list and keys (`ui/roles.rs`).
+const ROLES: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Item {
@@ -66,6 +71,25 @@ pub struct SettingsState {
     pub right: bool,
     pub editing: Option<TextInput>,
     pub capturing: bool,
+    pub roles: RolesState,
+}
+
+impl SettingsState {
+    /// Opened at the roles.
+    pub fn at_roles() -> SettingsState {
+        SettingsState {
+            category: ROLES,
+            right: true,
+            ..Default::default()
+        }
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        match &mut self.editing {
+            Some(i) => i.insert_str(text.lines().next().unwrap_or("")),
+            None => self.roles.paste(text),
+        }
+    }
 }
 
 pub fn items(app: &App, category: usize) -> Vec<Item> {
@@ -100,6 +124,7 @@ pub fn items(app: &App, category: usize) -> Vec<Item> {
             v.push(AddProfile);
             v
         }
+        ROLES => vec![],
         _ => Action::bindable().into_iter().map(Key).collect(),
     }
 }
@@ -338,8 +363,24 @@ pub fn handle_key(app: &mut App, s: &mut SettingsState, key: KeyEvent) -> ModeRe
         return ModeResult::Keep;
     }
 
+    let on_roles = s.category == ROLES && s.right;
+    if on_roles && s.roles.is_busy() {
+        return roles::handle_key(app, &mut s.roles, key);
+    }
+
     if app.keymap.lookup(&key) == Some(Action::Settings) {
         return ModeResult::Close;
+    }
+
+    if on_roles {
+        if matches!(
+            key.code,
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h')
+        ) {
+            s.right = false;
+            return ModeResult::Keep;
+        }
+        return roles::handle_key(app, &mut s.roles, key);
     }
 
     if !s.right {
@@ -439,6 +480,9 @@ pub fn hints(app: &App, s: &SettingsState) -> Vec<crate::ui::Hint> {
     if !s.right {
         return h(&[("↑↓", "category"), ("→/Enter", "options"), ("Esc", "close")]);
     }
+    if s.category == ROLES {
+        return roles::hints(app, &s.roles);
+    }
     let mut v = h(&[("↑↓", "move")]);
     match item {
         Some(Item::Profile(_)) => {
@@ -499,6 +543,12 @@ pub fn render(f: &mut Frame, app: &App, s: &SettingsState) {
         left,
         &mut cstate,
     );
+
+    if s.category == ROLES {
+        roles::render(f, app, &s.roles, body, right, s.right);
+        crate::ui::footer(f, t, footer, &hints(app, s));
+        return;
+    }
 
     // Options.
     let list = items(app, s.category);

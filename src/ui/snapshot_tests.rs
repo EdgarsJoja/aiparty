@@ -295,6 +295,8 @@ fn close_state(tab: crate::event::TabId) -> crate::ui::dialogs::CloseWorktreeSta
             into: "main".into(),
         }),
         others: 0,
+        helpers: 2,
+        unreviewed: Some("Task #3 hasn't passed its reviews.".into()),
         selected: 1,
     }
 }
@@ -305,6 +307,42 @@ fn close_worktree_dialog() {
     let tab = app.workspaces[0].tabs[0].id;
     app.modes.push(Mode::CloseWorktree(close_state(tab)));
     insta::assert_snapshot!(screen(&app));
+}
+
+#[test]
+fn start_workflow_dialog() {
+    let mut app = workflow_app();
+    insta::assert_snapshot!(screen(&app));
+    let Some(Mode::Workflow(s)) = app.modes.last_mut() else {
+        panic!()
+    };
+    s.pick_roles();
+    insta::assert_snapshot!("role_chooser", screen(&app));
+}
+
+#[test]
+fn settings_roles() {
+    let mut app = demo(110, 22);
+    app.modes.push(Mode::Settings(SettingsState::at_roles()));
+    insta::assert_snapshot!(screen(&app));
+}
+
+fn workflow_app() -> App {
+    let mut app = demo(100, 24);
+    for name in ["claude", "codex"] {
+        app.installed.insert(name.into(), true);
+    }
+    app.workspaces[0].checks = "cargo test".into();
+    let origin = crate::worktree::Origin {
+        dir: DIR.into(),
+        branch: "main".into(),
+        uncommitted: 2,
+        in_place: false,
+    };
+    let mut s = crate::ui::dialogs::WorkflowState::with_origin(&app, Ok(origin));
+    s.paste("Parse URLs with ports\nand IPv6 hosts\n");
+    app.modes.push(Mode::Workflow(s));
+    app
 }
 
 #[test]
@@ -323,9 +361,10 @@ fn task_board() {
         .unwrap();
     t.add("review it", "", vec![2], Some(planner.clone()), planner.clone())
         .unwrap();
-    t.claim(Some(1), planner.clone()).unwrap();
+    t.claim(Some(1), planner.clone(), true).unwrap();
     t.done(1, planner.tab, "see note schema").unwrap();
-    t.claim(Some(2), coder.clone()).unwrap();
+    t.set_reviews(2, &["quality".into(), "security".into()]).unwrap();
+    t.claim(Some(2), coder.clone(), true).unwrap();
     ws.claims.push(Claim {
         tab: coder.tab.unwrap(),
         path: "/srv/project/migrations".into(),

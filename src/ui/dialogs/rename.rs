@@ -33,6 +33,12 @@ pub fn handle_rename(app: &mut App, s: &mut RenameState, key: KeyEvent) -> ModeR
             app.set_role(s.tab, &s.role.value, true);
             ModeResult::Close
         }
+        KeyCode::Tab if s.on_role && crate::roles::complete(&s.role.value).is_some() => {
+            if let Some(r) = crate::roles::complete(&s.role.value) {
+                s.role.set(r);
+            }
+            ModeResult::Keep
+        }
         KeyCode::Tab | KeyCode::BackTab | KeyCode::Up | KeyCode::Down => {
             s.on_role = !s.on_role;
             ModeResult::Keep
@@ -47,7 +53,7 @@ pub fn handle_rename(app: &mut App, s: &mut RenameState, key: KeyEvent) -> ModeR
 pub fn render_rename(f: &mut Frame, app: &App, s: &RenameState) {
     let area = crate::ui::centered(crate::ui::overlay_screen(app, f.area()), 60, 9);
     let inner = crate::ui::dialog_frame(f, app, area, "Rename tab", true);
-    let [input_area, _, role_area, _, footer] = Layout::vertical([
+    let [input_area, _, role_area, note, footer] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Length(1),
         Constraint::Length(2),
@@ -74,6 +80,10 @@ pub fn render_rename(f: &mut Frame, app: &App, s: &RenameState) {
         s.on_role,
         hint,
     );
+    if let Some(n) = role_note(&s.role.value).filter(|_| s.on_role) {
+        let style = Style::new().fg(app.theme.muted).italic();
+        f.render_widget(Paragraph::new(Span::styled(n, style)), note);
+    }
     crate::ui::footer(f, &app.theme, footer, &rename_hints());
 }
 

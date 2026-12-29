@@ -11,11 +11,13 @@ pub mod manager;
 pub mod notifications;
 pub mod overview;
 pub mod palette;
+mod roles;
 pub mod settings;
 pub mod statusbar;
 pub mod tabbar;
 pub mod tasks;
 pub mod terminal_view;
+mod textarea;
 pub mod toast;
 
 #[cfg(test)]
@@ -211,6 +213,7 @@ pub fn mode_hints(app: &App, mode: &Mode) -> Vec<Hint> {
         Mode::Diff(s) => diff::hints(s),
         Mode::Inbox(s) => inbox::hints(s),
         Mode::CloseWorktree(_) => dialogs::close_worktree_hints(),
+        Mode::Workflow(s) => dialogs::workflow_hints(s),
         Mode::Compose(s) => dialogs::compose_hints(s),
         Mode::Overview(s) => overview::hints(app, s),
         Mode::Notifications(s) => notifications::hints(app, s),
@@ -344,6 +347,7 @@ pub fn render(f: &mut Frame, app: &App) {
             Mode::Diff(s) => diff::render(f, app, s),
             Mode::Inbox(s) => inbox::render(f, app, s),
             Mode::CloseWorktree(s) => dialogs::render_close_worktree(f, app, s),
+            Mode::Workflow(s) => dialogs::render_workflow(f, app, s),
             Mode::Compose(s) => dialogs::render_compose(f, app, s),
             Mode::ChangeAgent(s) => dialogs::render_change_agent(f, app, s),
             Mode::Overview(s) => overview::render(f, app, s),

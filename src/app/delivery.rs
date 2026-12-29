@@ -176,7 +176,7 @@ impl App {
             tracing::info!("tab {tab}: bridge request [{}]", b.head);
             let is_send = matches!(b.op, Op::Send { .. } | Op::Reply { .. });
             let is_ask = matches!(b.op, Op::Ask { .. });
-            let (dummy, _) = std::sync::mpsc::channel();
+            let (dummy, later) = std::sync::mpsc::channel();
             let request = ipc::Request {
                 caller_tab: tab,
                 op: b.op,
@@ -188,16 +188,43 @@ impl App {
                     self.forget_asker();
                     continue;
                 }
-                None => Response::err("not supported here"),
+                None => {
+                    // git is at work in a thread.
+                    drop(dummy);
+                    let tx = self.tx.clone();
+                    std::thread::spawn(move || {
+                        let r = later.recv().unwrap_or_else(|_| Response::err("not supported here"));
+                        let _ = tx.send(AppEvent::BridgeResult(tab, b.head, r));
+                    });
+                    continue;
+                }
             };
-            let body = match (r.ok, is_send) {
-                (true, true) => continue,
-                (true, false) => format!("[aiparty] Result of \"{}\":\n{}", b.head, r.text),
-                (false, _) => format!("[aiparty] Error in \"{}\": {}", b.head, r.text),
-            };
-            self.enqueue_result(wi, tab, body);
+            if !(r.ok && is_send) {
+                self.bridge_result(wi, tab, &b.head, r);
+            }
         }
         changed
+    }
+
+    fn bridge_result(&mut self, wi: usize, tab: TabId, head: &str, r: Response) {
+        let body = if r.ok {
+            format!("[aiparty] Result of \"{head}\":\n{}", r.text)
+        } else {
+            format!("[aiparty] Error in \"{head}\": {}", r.text)
+        };
+        self.enqueue_result(wi, tab, body);
+    }
+
+    pub(super) fn on_bridge_result(&mut self, tab: TabId, head: &str, mut r: Response) {
+        /// It is typed into the agent, not printed by a command.
+        const MAX: usize = 60 * 1024;
+        let Some((wi, _)) = self.locate(tab) else { return };
+        if r.text.len() > MAX {
+            let cut = (0..=MAX).rev().find(|i| r.text.is_char_boundary(*i)).unwrap_or(0);
+            r.text.truncate(cut);
+            r.text.push_str("\n… cut off; read the rest in the files");
+        }
+        self.bridge_result(wi, tab, head, r);
     }
 
     /// Queue text from aiparty itself (a bridge result) for a tab, typed as is.

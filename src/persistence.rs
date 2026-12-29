@@ -28,6 +28,8 @@ pub struct SavedWorkspace {
     pub notes: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<bool>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub checks: String,
     /// The task board; tabs are given by position.
     #[serde(default, skip_serializing_if = "TaskList::is_empty")]
     pub tasks: TaskList,
@@ -55,6 +57,8 @@ pub struct SavedTab {
     /// The git worktree made for the tab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<Worktree>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper_for: Option<PathBuf>,
 }
 
 /// What it takes to continue an agent's conversation.
@@ -97,6 +101,7 @@ pub fn snapshot(workspaces: &[Workspace], active: usize) -> SavedState {
                 created_at: w.created_at,
                 notes: w.notes.clone(),
                 approval: w.approval,
+                checks: w.checks.clone(),
                 tasks: w
                     .tasks
                     .clone()
@@ -119,6 +124,7 @@ pub fn snapshot(workspaces: &[Workspace], active: usize) -> SavedState {
                         role: t.role.clone(),
                         conversation: saved_conversation(t),
                         worktree: t.worktree.clone(),
+                        helper_for: t.helper_for.clone(),
                     })
                     .collect(),
             })
