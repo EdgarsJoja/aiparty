@@ -550,14 +550,23 @@ impl TaskList {
         }
     }
 
-    /// Give a task back, for anyone to take.
+    /// Give a task back, for anyone to take. The failed rounds still count,
+    /// unless the user does it.
     pub fn release(&mut self, id: u64, who: Option<TabId>) -> Result<(), String> {
         let t = self.get_mut(id)?;
         Self::check_owner(t, who)?;
         if t.state == TaskState::Done {
             return Err(format!("task #{id} is already done"));
         }
+        if who.is_some() && t.is_stuck() {
+            return Err(format!(
+                "task #{id} was sent back {} times; wait for the user to decide",
+                t.failed
+            ));
+        }
+        let failed = if who.is_some() { t.failed } else { 0 };
         t.free();
+        t.failed = failed;
         t.updated = crate::model::now_unix();
         Ok(())
     }
@@ -978,10 +987,17 @@ mod tests {
         l.set_reviews(1, &["quality".into()]).unwrap();
         l.claim(None, who(2), true).unwrap();
         for i in 0..MAX_ROUNDS {
+            // Giving it back and taking it again doesn't start over.
+            l.release(1, Some(2)).unwrap();
+            l.claim(None, who(2), true).unwrap();
             l.hand_in(1, 2, "mine", work(&i.to_string())).unwrap();
             l.judge(1, who(3), Some("quality"), false, "no").unwrap();
         }
         assert!(l.get(1).unwrap().is_stuck());
+        assert!(l.release(1, Some(2)).unwrap_err().contains("the user"));
+        let mut freed = l.clone();
+        freed.release(1, None).unwrap();
+        assert_eq!(freed.get(1).unwrap().failed, 0);
         assert!(l.hand_in(1, 2, "", work("9")).unwrap_err().contains("the user"));
         l.allow_rounds(1).unwrap();
         l.hand_in(1, 2, "mine", work("9")).unwrap();

@@ -41,6 +41,8 @@ pub struct Tab {
     /// Roughly how many characters the user typed into the tab without
     /// submitting them (messages wait while there are any).
     pub draft: usize,
+    /// The user pressed a key at a prompt, and the agent hasn't worked since.
+    pub answered: bool,
     pub last_delivery: Option<Instant>,
     /// Profile of an agent started by hand in this (shell) tab, while it runs.
     pub detected: Option<String>,
@@ -122,6 +124,7 @@ impl Tab {
             briefing_pending: None,
             pending_enter: None,
             draft: 0,
+            answered: false,
             last_delivery: None,
             detected: None,
             detect_checked: None,

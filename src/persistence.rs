@@ -1,7 +1,7 @@
 //! Saved session: workspaces and their tabs (not the processes).
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -132,15 +132,30 @@ pub fn snapshot(workspaces: &[Workspace], active: usize) -> SavedState {
     }
 }
 
-pub fn load() -> Option<SavedState> {
-    let text = std::fs::read_to_string(state_path()?).ok()?;
-    match serde_json::from_str(&text) {
-        Ok(s) => Some(s),
+/// The saved session, and a note for the user if there is one that can't be
+/// used. It is copied to `state.json.bak` then: this session replaces it.
+pub fn load() -> (Option<SavedState>, Option<String>) {
+    state_path().map_or((None, None), |p| load_from(&p))
+}
+
+fn load_from(path: &Path) -> (Option<SavedState>, Option<String>) {
+    let error = match std::fs::read_to_string(path) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(s) => return (Some(s), None),
+            Err(e) => e.to_string(),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (None, None),
+        Err(e) => e.to_string(),
+    };
+    tracing::error!("unusable {}: {error}", path.display());
+    let note = match crate::config::back_up(path) {
+        Ok(bak) => format!("started fresh · copy in {bak}"),
         Err(e) => {
-            tracing::warn!("ignoring unreadable state.json: {e}");
-            None
+            tracing::error!("could not back up {}: {e}", path.display());
+            "started fresh · it could not be copied".into()
         }
-    }
+    };
+    (None, Some(note))
 }
 
 pub fn save(state: &SavedState) -> std::io::Result<()> {
@@ -154,6 +169,23 @@ pub fn save(state: &SavedState) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_broken_session_is_backed_up() {
+        let d = std::env::temp_dir().join(format!("aiparty-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("state.json");
+        assert_eq!(load_from(&path), (None, None));
+        std::fs::write(&path, "{\"active_workspace\":").unwrap();
+        let (state, note) = load_from(&path);
+        assert!(state.is_none() && note.unwrap().contains("state.json.bak"));
+        assert_eq!(
+            std::fs::read_to_string(d.join("state.json.bak")).unwrap(),
+            "{\"active_workspace\":"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn conversation_is_saved_unless_the_tab_starts_fresh() {

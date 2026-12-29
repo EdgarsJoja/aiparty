@@ -124,6 +124,8 @@ pub struct Message {
     /// Deliver `body` exactly as is (results of bridge requests).
     pub raw: bool,
     pub kind: MsgKind,
+    /// An agent ran in the target when it was sent: a shell must not run it.
+    pub for_agent: bool,
     /// The user was told this message is stuck.
     pub warned: bool,
 }
@@ -258,9 +260,16 @@ pub fn neutralize(text: &str) -> String {
         .replace("[[/aiparty]]", "[[·/aiparty]]")
 }
 
-/// Bytes to write for a paste of `text`.
+/// Bytes to write for a paste of `text`. Without its control characters, as
+/// terminals do: an escape sequence in it could end the paste, and what follows
+/// would count as typed keys.
 pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
-    let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
+    let normalized: String = text
+        .replace("\r\n", "\r")
+        .replace('\n', "\r")
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\r' | '\t'))
+        .collect();
     if bracketed {
         format!("\x1b[200~{normalized}\x1b[201~").into_bytes()
     } else {
@@ -289,7 +298,7 @@ pub fn draft_after(len: usize, key: &ratatui::crossterm::event::KeyEvent) -> usi
 /// is about to be).
 pub fn wait_reason(title: &str, status: AgentStatus, draft: bool) -> Option<String> {
     if draft {
-        Some(format!("{title} has unsent text the user typed"))
+        Some(format!("{title} has unsent text typed in"))
     } else if status == AgentStatus::Idle {
         None
     } else {
@@ -894,6 +903,7 @@ mod tests {
             state: MsgState::Queued,
             raw: false,
             kind: MsgKind::Plain,
+            for_agent: true,
             warned: false,
         };
         let text = format_delivery(true, false, &m);
@@ -934,6 +944,12 @@ mod tests {
         }
         assert_eq!(paste_bytes("a\nb", false), b"a\rb");
         assert_eq!(paste_bytes("a\nb", true), b"\x1b[200~a\rb\x1b[201~");
+        // Text can't end the paste and press keys.
+        assert_eq!(
+            paste_bytes("a\x1b[201~\x03\u{9b}201~\tb", true),
+            b"\x1b[200~a[201~201~\tb\x1b[201~"
+        );
+        assert_eq!(paste_bytes("a\x1b\x04", false), b"a");
     }
 
     #[test]

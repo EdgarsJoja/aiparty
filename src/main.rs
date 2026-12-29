@@ -84,8 +84,8 @@ fn main() -> Result<()> {
     // No config yet: aiparty was never run here; it opens on its welcome screen.
     let first_run = config::config_dir().is_some_and(|d| !d.join("config.toml").exists());
     let (cfg, config_path, config_warning) = config::load_or_create();
-    let state = if cli.no_restore || !cfg.general.restore_session {
-        None
+    let (state, state_warning) = if cli.no_restore || !cfg.general.restore_session {
+        (None, None)
     } else {
         persistence::load()
     };
@@ -121,6 +121,14 @@ fn main() -> Result<()> {
         if let Some(w) = &config_warning {
             app.notifier.toast_for(
                 "config.toml has an error (see the log)",
+                w,
+                notify::Level::Error,
+                std::time::Duration::from_secs(20),
+            );
+        }
+        if let Some(w) = &state_warning {
+            app.notifier.toast_for(
+                "The saved session can't be read (see the log)",
                 w,
                 notify::Level::Error,
                 std::time::Duration::from_secs(20),

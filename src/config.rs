@@ -24,6 +24,10 @@ pub fn state_dir() -> Option<PathBuf> {
 /// crash or a full disk never leaves a truncated file behind.
 pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
     use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    // A link (dotfiles) stays one: its target is replaced.
+    let target = std::fs::canonicalize(path);
+    let path = target.as_deref().unwrap_or(path);
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
@@ -31,6 +35,9 @@ pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<
     name.push(".tmp");
     let tmp = path.with_file_name(name);
     let mut f = std::fs::File::create(&tmp)?;
+    // Keep the file's mode. A new one is private: profiles may hold API keys.
+    let mode = std::fs::metadata(path).map_or(0o600, |m| m.permissions().mode());
+    f.set_permissions(std::fs::Permissions::from_mode(mode))?;
     f.write_all(contents.as_ref())?;
     f.sync_all()?;
     drop(f);
@@ -226,6 +233,19 @@ impl Config {
 }
 
 impl AgentProfile {
+    /// The program to run and the arguments written after it in `command`
+    /// (`~` is expanded; a path with spaces works if the file exists).
+    pub fn program(&self) -> (String, Vec<String>) {
+        let expand = |s: &str| crate::ui::input::expand_tilde(s).to_string_lossy().into_owned();
+        let whole = expand(self.command.trim());
+        if whole.contains('/') && Path::new(&whole).is_file() {
+            return (whole, vec![]);
+        }
+        let mut words = self.command.split_whitespace();
+        let program = words.next().map(expand).unwrap_or_default();
+        (program, words.map(String::from).collect())
+    }
+
     pub fn briefing_mode(&self) -> BriefingMode {
         if let Some(m) = self.briefing {
             return m;
@@ -455,17 +475,8 @@ pub fn load_from(path: &Path) -> (Config, Option<String>) {
         Err(e) => e.to_string(),
     };
     tracing::error!("invalid config {}: {error}; using defaults", path.display());
-    let mut bak = path.file_name().unwrap_or_default().to_os_string();
-    bak.push(".bak");
-    let bak = path.with_file_name(bak);
-    let warning = match std::fs::copy(path, &bak) {
-        Ok(_) => {
-            tracing::warn!("copied the unusable config to {}", bak.display());
-            format!(
-                "defaults used · copy in {}",
-                bak.file_name().unwrap_or_default().to_string_lossy()
-            )
-        }
+    let warning = match back_up(path) {
+        Ok(bak) => format!("defaults used · copy in {bak}"),
         Err(e) => {
             tracing::error!("could not back up {}: {e}", path.display());
             "defaults used · fix it before changing settings".into()
@@ -474,9 +485,64 @@ pub fn load_from(path: &Path) -> (Config, Option<String>) {
     (Config::default(), Some(warning))
 }
 
+/// Copy a file that can't be used to `<name>.bak`, before it is replaced.
+/// Returns the copy's name.
+pub fn back_up(path: &Path) -> std::io::Result<String> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".bak");
+    let bak = path.with_file_name(&name);
+    std::fs::copy(path, &bak)?;
+    tracing::warn!("copied the unusable {} to {}", path.display(), bak.display());
+    Ok(name.to_string_lossy().into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_keeps_the_mode_and_links() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = temp_dir("mode");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let file = d.join("real.toml");
+        write_atomic(&file, "a").unwrap();
+        assert_eq!(mode(&file), 0o600);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let link = d.join("config.toml");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        write_atomic(&link, "b").unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(
+            (std::fs::read_to_string(&file).unwrap().as_str(), mode(&file)),
+            ("b", 0o640)
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn commands_may_have_arguments() {
+        let d = temp_dir("program");
+        let program = |c: &str| {
+            let p = AgentProfile {
+                command: c.into(),
+                ..Default::default()
+            };
+            p.program()
+        };
+        assert_eq!(program("claude"), ("claude".into(), vec![]));
+        let (cmd, args) = program(" xagent --fast  -v ");
+        assert_eq!(
+            (cmd.as_str(), args),
+            ("xagent", vec!["--fast".to_string(), "-v".into()])
+        );
+        assert!(!program("~/bin/x").0.starts_with('~'));
+        let spaced = d.join("my agent");
+        std::fs::write(&spaced, "").unwrap();
+        let spaced = spaced.to_str().unwrap();
+        assert_eq!(program(spaced), (spaced.to_string(), vec![]));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("aiparty-cfg-{name}-{}", std::process::id()));

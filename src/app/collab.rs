@@ -2,7 +2,7 @@
 //! board, file claims, roles, and tabs in their own git worktree.
 
 use super::*;
-use crate::collab::{Claim, Outcome, TaskState, Who, absolute};
+use crate::collab::{Claim, Outcome, Review, TaskState, Who, absolute};
 use crate::event::WorktreeEvent;
 use crate::ipc::{ReviewOp, TaskOp};
 use crate::messaging::MsgKind;
@@ -187,7 +187,7 @@ impl App {
             question,
             from: me,
             to: target,
-            deadline: Instant::now() + Duration::from_secs(timeout_s.min(24 * 3600)),
+            deadline: Instant::now() + Duration::from_secs(timeout_s.min(MAX_WAIT_SECS)),
             reply: reply.clone(),
         });
         Ok(())
@@ -442,7 +442,7 @@ impl App {
         Ok(text)
     }
 
-    /// Ask a tab for each review nobody was asked for yet. This also runs on
+    /// Ask a tab for each review nobody (who still runs) was asked for. This also runs on
     /// every tick, so a reviewer opened later gets its share.
     pub(super) fn ask_reviewers(&mut self) {
         if !self.cfg.messaging.enabled {
@@ -455,7 +455,10 @@ impl App {
                     continue;
                 }
                 let owner = t.owner.as_ref().and_then(|o| o.tab);
-                for r in t.reviews.iter().filter(|r| r.by.is_none() && r.verdict.is_none()) {
+                // Whoever was asked may have exited since: then someone else can do it.
+                let gone = |w: &Who| !ws.tabs.iter().any(|t| Some(t.id) == w.tab && self.listens(t));
+                let open = |r: &&Review| r.verdict.is_none() && r.by.as_ref().is_none_or(gone);
+                for r in t.reviews.iter().filter(open) {
                     if let Some(tab) = self.reviewer_for(ws, t, &r.role) {
                         asked.push((wi, t.id, r.role.clone(), owner, Self::who(tab)));
                     }
@@ -1338,6 +1341,22 @@ mod tests {
         app.ask_reviewers();
         assert_eq!(told(&app, ids[2]).len(), 1);
 
+        // One whose agent is gone is replaced, by one that can do it.
+        app.set_role(ids[0], "", false);
+        let spare = app.add_test_tab(0, "spare", "claude", "/w").id;
+        app.set_role(spare, "security", false);
+        app.ask_reviewers();
+        assert!(told(&app, spare).is_empty());
+        app.workspaces[0].tabs[2].profile = "shell".into();
+        app.ask_reviewers();
+        app.ask_reviewers();
+        assert_eq!(told(&app, spare).len(), 1);
+        app.workspaces[0].tabs[2].profile = "claude".into();
+        app.close_tab(spare);
+        app.workspaces[0].messages.retain(|m| m.to != ids[2]);
+        app.ask_reviewers();
+        assert_eq!(told(&app, ids[2]).len(), 1);
+
         // Quiet reviewers are reminded, one at work isn't, and then the user is told.
         let soon = Instant::now();
         for t in &mut app.workspaces[0].tabs {
@@ -1409,5 +1428,30 @@ mod tests {
         app.close_tab(ids[0]);
         assert!(!text(call(&mut app, ids[1], claim("src/ui/*.rs")).0).contains("WARNING"));
         assert_eq!(app.workspaces[0].claims.len(), 1);
+    }
+
+    #[test]
+    fn messages_for_an_agent_are_not_run_by_a_shell() {
+        let (mut app, ids) = app();
+        let state = |app: &App, id: u64| {
+            let m = app.workspaces[0].messages.iter().find(|m| m.id == id);
+            m.unwrap().state.clone()
+        };
+        let failed = |s: MsgState| matches!(s, MsgState::Failed(e) if e.contains("agent"));
+        app.enqueue_message(0, Some(ids[0]), ids[1], "rm x".into(), true, false);
+        let to_agent = app.next_msg_id;
+        app.enqueue_message(0, Some(ids[0]), ids[3], "ls".into(), true, false);
+        let to_shell = app.next_msg_id;
+        app.enqueue_result(0, ids[1], "result".into());
+        let result = app.next_msg_id;
+        // The agent of tab b exits, and leaves a shell.
+        app.workspaces[0].tabs[1].profile = "shell".into();
+        app.deliver_messages(Instant::now());
+        assert!(failed(state(&app, to_agent)) && failed(state(&app, result)));
+        // What was meant for a shell isn't held back for that.
+        assert!(!failed(state(&app, to_shell)));
+        // The sender hears of it.
+        let told = |m: &&crate::messaging::Message| m.to == ids[0] && m.body.contains("not delivered");
+        assert!(app.workspaces[0].messages.iter().any(|m| told(&m)));
     }
 }

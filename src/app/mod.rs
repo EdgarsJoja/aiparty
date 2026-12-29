@@ -111,6 +111,9 @@ struct Waiter {
     reply: Sender<Response>,
 }
 
+/// The longest `aiparty wait` and `ask` wait (any number may come from the CLI).
+const MAX_WAIT_SECS: u64 = 24 * 3600;
+
 const FRAME: Duration = Duration::from_millis(16);
 const TICK: Duration = Duration::from_millis(100);
 /// A process that fails this soon, without any input, couldn't continue its
@@ -572,7 +575,11 @@ impl App {
     pub fn start_session(&mut self, tab: &mut Tab, ws_name: &str) {
         let profile = self.cfg.profile(&tab.profile).cloned();
         let (program, mut args, profile_env) = match &profile {
-            Some(p) if !p.command.trim().is_empty() => (p.command.trim().to_string(), p.args.clone(), p.env.clone()),
+            Some(p) if !p.command.trim().is_empty() => {
+                let (program, mut args) = p.program();
+                args.extend(p.args.iter().cloned());
+                (program, args, p.env.clone())
+            }
             Some(p) => (self.cfg.shell(), vec![], p.env.clone()),
             None => (self.cfg.shell(), vec![], Default::default()),
         };
@@ -597,6 +604,7 @@ impl App {
         tab.briefing_pending = None;
         tab.pending_enter = None;
         tab.draft = 0;
+        tab.answered = false;
         tab.seen_cwd = None;
         tab.away = None;
         tab.away_checked = None;
@@ -1182,6 +1190,7 @@ impl App {
                 if new != old {
                     changed = true;
                     if new == AgentStatus::Working {
+                        tab.answered = false;
                         tab.working_since = Some(now);
                     } else if old == AgentStatus::Working {
                         let ran = tab
@@ -1353,7 +1362,14 @@ impl App {
         s.write(&bytes);
         tab.last_input = Some(Instant::now());
         tab.attention = false;
-        tab.draft = messaging::draft_after(tab.draft, key);
+        let draft = messaging::draft_after(tab.draft, key);
+        // One key that answers a prompt isn't text waiting to be sent. More
+        // than one may be: prompts can take text, or only look like prompts.
+        if tab.status == AgentStatus::NeedsInput && tab.draft == 0 && draft == 1 && !tab.answered {
+            tab.answered = true;
+        } else {
+            tab.draft = draft;
+        }
     }
 
     /// Send a key that answers a tab's prompt (from the approval inbox).
@@ -1412,12 +1428,7 @@ impl App {
             return;
         }
         let Some(s) = self.active_session() else { return };
-        let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
-        if s.bracketed_paste() {
-            s.write(format!("\x1b[200~{normalized}\x1b[201~").as_bytes());
-        } else {
-            s.write(normalized.as_bytes());
-        }
+        s.write(&messaging::paste_bytes(text, s.bracketed_paste()));
         if let Some(t) = self.ws_mut().active_mut() {
             t.last_input = Some(Instant::now());
             t.draft += text.chars().count().max(1);
@@ -1762,9 +1773,9 @@ impl App {
             .map(|k| (self.active_ws + k) % n)
             .flat_map(|wi| (0..self.workspaces[wi].tabs.len()).map(move |ti| (wi, ti)))
             .collect();
-        // Start after the current tab, and leave it out.
+        // Start after the current tab (if there is one), and leave it out.
         let cur = self.ws().active_tab;
-        if cur < order.len() {
+        if self.ws().active().is_some() {
             order.rotate_left(cur + 1);
             order.pop();
         }

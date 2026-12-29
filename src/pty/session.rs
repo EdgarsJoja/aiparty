@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
@@ -111,7 +111,8 @@ pub struct SpawnSpec {
 
 pub struct PtySession {
     master: Box<dyn MasterPty + Send>,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    /// To the thread that writes to the terminal.
+    input: Sender<Vec<u8>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     pub parser: Arc<Mutex<Parser>>,
     /// Nanoseconds since `epoch` of the last output chunk, plus 1 (0 = none yet).
@@ -160,9 +161,18 @@ impl PtySession {
         let killer = child.clone_killer();
         let child_pid = child.process_id();
         let mut reader = pair.master.try_clone_reader().map_err(|e| eyre!("pty reader: {e}"))?;
-        let writer = Arc::new(Mutex::new(
-            pair.master.take_writer().map_err(|e| eyre!("pty writer: {e}"))?,
-        ));
+        let mut writer = pair.master.take_writer().map_err(|e| eyre!("pty writer: {e}"))?;
+        // A program that doesn't read its input blocks whoever writes to it once
+        // the kernel's buffer is full. That must not be the main loop, nor the
+        // reader (the program may be waiting for its output to be read).
+        let (input, to_write) = channel::<Vec<u8>>();
+        thread::Builder::new().name(format!("pty-write-{id}")).spawn(move || {
+            while let Ok(bytes) = to_write.recv() {
+                if let Err(e) = writer.write_all(&bytes).and_then(|_| writer.flush()) {
+                    tracing::debug!("pty write failed: {e}");
+                }
+            }
+        })?;
 
         let callbacks = TermCallbacks {
             title: String::new(),
@@ -184,7 +194,7 @@ impl PtySession {
 
         {
             let parser = parser.clone();
-            let writer = writer.clone();
+            let input = input.clone();
             let last = last_output_ns.clone();
             let pending = pending.clone();
             let tx = tx.clone();
@@ -200,10 +210,7 @@ impl PtySession {
                                 std::mem::take(&mut p.callbacks_mut().replies)
                             };
                             if !replies.is_empty() {
-                                if let Ok(mut w) = writer.lock() {
-                                    let _ = w.write_all(&replies);
-                                    let _ = w.flush();
-                                }
+                                let _ = input.send(replies);
                             }
                             // +1 so output in the very first millisecond isn't read as "none yet" (0).
                             last.store(epoch.elapsed().as_nanos() as u64 + 1, Ordering::Relaxed);
@@ -229,7 +236,7 @@ impl PtySession {
 
         Ok(PtySession {
             master: pair.master,
-            writer,
+            input,
             killer,
             parser,
             last_output_ns,
@@ -241,15 +248,12 @@ impl PtySession {
         })
     }
 
+    /// Queue input for the program. Never blocks.
     pub fn write(&self, bytes: &[u8]) {
         if self.exited || bytes.is_empty() {
             return;
         }
-        if let Ok(mut w) = self.writer.lock() {
-            if let Err(e) = w.write_all(bytes).and_then(|_| w.flush()) {
-                tracing::debug!("pty write failed: {e}");
-            }
-        }
+        let _ = self.input.send(bytes.to_vec());
     }
 
     /// (rows, cols) of the terminal.

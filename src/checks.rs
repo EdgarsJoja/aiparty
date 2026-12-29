@@ -5,6 +5,7 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const LIMIT: Duration = Duration::from_secs(30 * 60);
@@ -25,17 +26,19 @@ pub fn run(command: &str, dir: &Path, limit: Duration) -> Result<(), String> {
         .process_group(0)
         .spawn()
         .map_err(|e| format!("can't run the checks: {e}"))?;
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let tail: Arc<Mutex<VecDeque<u8>>> = Arc::default();
     if let Some(mut out) = child.stdout.take() {
+        let tail = tail.clone();
         std::thread::spawn(move || {
-            let mut tail: VecDeque<u8> = VecDeque::new();
+            let _ended = tx; // dropped at the end of the output
             let mut buf = [0; 8192];
             while let Ok(n @ 1..) = out.read(&mut buf) {
+                let mut tail = tail.lock().unwrap_or_else(|e| e.into_inner());
                 tail.extend(&buf[..n]);
                 let over = tail.len().saturating_sub(TAIL);
                 tail.drain(..over);
             }
-            let _ = tx.send(tail.into_iter().collect::<Vec<u8>>());
         });
     }
     let started = Instant::now();
@@ -56,8 +59,9 @@ pub fn run(command: &str, dir: &Path, limit: Duration) -> Result<(), String> {
             }
         }
     };
-    // Something it left running may hold the output open.
-    let out = rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+    // Something it left running may hold the output open: then take what there is.
+    let _ = rx.recv_timeout(Duration::from_secs(2));
+    let out: Vec<u8> = tail.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
     let out = String::from_utf8_lossy(&out);
     Err(format!(
         "`{command}`: {why}\n{}",
@@ -78,6 +82,9 @@ mod tests {
         assert!(e.contains("out\nerr") && e.contains('3'), "{e}");
         let e = run("yes line | head -n 100000; echo last; false", &dir, 20 * second).unwrap_err();
         assert!(e.len() < TAIL + 200 && e.ends_with("last"));
+        // Even if something it started goes on.
+        let e = run("echo why; sleep 5 & exit 1", &dir, 20 * second).unwrap_err();
+        assert!(e.ends_with("why"), "{e}");
         let started = Instant::now();
         let e = run("sleep 30 | cat", &dir, second).unwrap_err();
         assert!(e.contains("more than 1 s") && started.elapsed() < 10 * second, "{e}");

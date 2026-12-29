@@ -2721,3 +2721,88 @@ fn inbox_answers_only_the_prompt_on_screen() {
     h.quit();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_huge_wait_timeout_is_harmless() {
+    let dir = temp_dir("wait-max");
+    shell_tabs(&dir, &["busy", "waiter"]);
+    let h = Harness::start(&dir, &[]);
+    h.text("while :; do echo tick; sleep 0.2; done\r");
+    h.wait_for("tick", 5);
+    std::thread::sleep(Duration::from_millis(1500));
+    h.wait_for("working", 5);
+    h.send(ALT_RIGHT);
+    h.text(&format!("aiparty wait 1 --timeout {}\r", u64::MAX));
+    std::thread::sleep(Duration::from_millis(1000));
+    // aiparty still runs, and the command still waits.
+    h.send(b"\x03");
+    h.text("echo alive-$((6*7))\r");
+    h.wait_for("alive-42", 5);
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_program_that_reads_nothing_does_not_freeze_aiparty() {
+    let dir = temp_dir("deaf");
+    shell_tabs(&dir, &["deaf", "sender"]);
+    let h = Harness::start(&dir, &[]);
+    h.text("stty raw -echo; echo deaf-$((6*7)); sleep 300\r");
+    h.wait_for("deaf-42", 5);
+    h.send(ALT_RIGHT);
+    // Far more than the kernel buffers for a terminal.
+    h.text("head -c 300000 /dev/zero | tr '\\0' a | aiparty send 1 -\r");
+    h.wait_for("queued", 5);
+    std::thread::sleep(Duration::from_millis(4000));
+    h.text("clear; echo alive-$((6*7))\r");
+    h.wait_for("alive-42", 5);
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Asks once for a single key, then prints the lines it gets.
+const ONE_KEY_AGENT: &str = r#"
+import sys, termios, tty
+a = termios.tcgetattr(0)
+print("Go on? (y/n)", flush=True)
+tty.setcbreak(0)
+k = sys.stdin.read(1)
+termios.tcsetattr(0, termios.TCSANOW, a)
+print("\033[2J\033[Hanswered " + k, flush=True)
+for l in sys.stdin:
+    print("got: " + l.strip(), flush=True)
+"#;
+
+#[test]
+fn answering_a_prompt_is_not_a_draft() {
+    let dir = temp_dir("onekey");
+    if python_agent(&dir, "onekey", ONE_KEY_AGENT, "").is_none() {
+        return;
+    }
+    let h = Harness::start(&dir, &[]);
+    agent_and_shell(&h, "onekey", "Go on?");
+    h.send(ALT_LEFT);
+    std::thread::sleep(Duration::from_millis(1000));
+    h.text("y");
+    h.wait_for("answered y", 5);
+    h.send(ALT_RIGHT);
+    h.text("aiparty send 1 ping-$((3*3))\r");
+    h.wait_for("queued", 5);
+    h.send(ALT_LEFT);
+    h.wait_for("ping-9", 10);
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_output_can_be_cut_short() {
+    let dir = temp_dir("pipe");
+    shell_tabs(&dir, &["one"]);
+    let h = Harness::start(&dir, &[]);
+    // The reader is gone before anything is written.
+    h.text("(sleep 0.5; aiparty tabs; echo code-$? >&2) | true\r");
+    h.wait_for("code-0", 8);
+    assert!(!h.screen().contains("panicked"), "{}", h.screen());
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}

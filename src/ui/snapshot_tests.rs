@@ -195,6 +195,7 @@ fn message_board() {
         state: MsgState::AwaitingApproval,
         raw: false,
         kind: Default::default(),
+        for_agent: true,
         warned: false,
     });
     let s = BoardState::new(&app);

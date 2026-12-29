@@ -339,13 +339,26 @@ fn to_op(cmd: Command) -> Result<Op, String> {
     })
 }
 
+/// Print a line; returns the exit code. Whoever reads it may stop early
+/// (`aiparty diff web | head`), which is no error.
+fn print(text: &str) -> i32 {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    match writeln!(out, "{text}").and_then(|_| out.flush()) {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+            eprintln!("aiparty: {e}");
+            2
+        }
+        _ => 0,
+    }
+}
+
 /// Run a client command; returns the process exit code.
 pub fn run(cmd: Command) -> i32 {
     if let Command::AgentHelp = cmd {
         let ws = std::env::var(ipc::ENV_WORKSPACE).unwrap_or_else(|_| "?".into());
         let key = std::env::var(ipc::ENV_BRIDGE_KEY).unwrap_or_else(|_| "?".into());
-        println!("{}", messaging::briefing(&ws, "(see `aiparty whoami`)", "", &key));
-        return 0;
+        return print(&messaging::briefing(&ws, "(see `aiparty whoami`)", "", &key));
     }
     let json = matches!(
         cmd,
@@ -355,17 +368,11 @@ pub fn run(cmd: Command) -> i32 {
     );
     let result = to_op(cmd).and_then(ipc::call);
     match result {
-        Ok(r) if r.ok => {
-            match (json, r.data) {
-                (true, Some(d)) => println!("{}", serde_json::to_string_pretty(&d).unwrap_or_default()),
-                _ => {
-                    if !r.text.is_empty() {
-                        println!("{}", r.text)
-                    }
-                }
-            }
-            0
-        }
+        Ok(r) if r.ok => match (json, r.data) {
+            (true, Some(d)) => print(&serde_json::to_string_pretty(&d).unwrap_or_default()),
+            _ if r.text.is_empty() => 0,
+            _ => print(&r.text),
+        },
         Ok(r) => {
             eprintln!("aiparty: {}", r.text);
             1

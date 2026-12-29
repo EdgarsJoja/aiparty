@@ -78,6 +78,7 @@ impl App {
         } else {
             MsgState::Queued
         };
+        let for_agent = ws.tabs.iter().any(|t| t.id == to && self.runs_agent(t));
         self.next_msg_id += 1;
         let msg = Message {
             id: self.next_msg_id,
@@ -93,6 +94,7 @@ impl App {
             state: state.clone(),
             raw: false,
             kind,
+            for_agent,
             warned: false,
         };
         let ws = &mut self.workspaces[wi];
@@ -229,13 +231,10 @@ impl App {
 
     /// Queue text from aiparty itself (a bridge result) for a tab, typed as is.
     pub(super) fn enqueue_result(&mut self, wi: usize, to: TabId, body: String) {
+        let target = self.workspaces[wi].tabs.iter().find(|t| t.id == to);
+        let to_label = target.map(|t| t.title.clone()).unwrap_or_default();
+        let for_agent = target.is_some_and(|t| self.runs_agent(t));
         let ws = &mut self.workspaces[wi];
-        let to_label = ws
-            .tabs
-            .iter()
-            .find(|t| t.id == to)
-            .map(|t| t.title.clone())
-            .unwrap_or_default();
         self.next_msg_id += 1;
         ws.messages.push(Message {
             id: self.next_msg_id,
@@ -251,6 +250,7 @@ impl App {
             state: MsgState::Queued,
             raw: true,
             kind: Default::default(),
+            for_agent,
             warned: false,
         });
         messaging::trim_messages(&mut ws.messages);
@@ -361,6 +361,14 @@ impl App {
     /// Paste due briefings/messages into idle tabs, press Enter after them and
     /// check that Enter was taken (pressing it again if not).
     pub(super) fn deliver_messages(&mut self, now: Instant) -> bool {
+        // An agent started from a shell may have exited since the last look
+        // (`detect_agents` notices within a second).
+        fn still_runs(cfg: &Config, tab: &Tab) -> bool {
+            let Some(agent) = &tab.detected else { return true };
+            let fg = tab.session.as_ref().and_then(|s| s.foreground_command());
+            fg.and_then(|(_, name)| cfg.profile_for_command(&name))
+                .is_some_and(|p| p.name == *agent)
+        }
         fn paste(tab: &mut Tab, text: &str, enter: bool, msg: Option<u64>, now: Instant) {
             if let Some(s) = &tab.session {
                 s.write(&messaging::paste_bytes(text, s.bracketed_paste()));
@@ -377,6 +385,9 @@ impl App {
                     tries: 0,
                     msg,
                 });
+            } else {
+                // The next message must not be sent along with it.
+                tab.draft += text.chars().count();
             }
         }
         let headers: HashMap<String, (bool, bool)> = self
@@ -443,6 +454,7 @@ impl App {
                     && tab.away.is_none()
                     && tab.pending_enter.is_none()
                     && ready == Readiness::Ready
+                    && still_runs(&self.cfg, tab)
                 {
                     let text = tab.briefing_pending.take().unwrap_or_default();
                     paste(tab, &text, true, None, now);
@@ -495,6 +507,14 @@ impl App {
                     changed = true;
                     continue;
                 }
+                if m.for_agent && !header {
+                    // Written for an agent that has exited: a shell would run it.
+                    let e = "the agent there has exited".to_string();
+                    failed.push((wi, sender(m), m.to_label.clone(), e.clone()));
+                    m.state = MsgState::Failed(e);
+                    changed = true;
+                    continue;
+                }
                 let draft = tab.draft > 0;
                 let ready = messaging::ready_to_deliver(tab.status, tab.last_input, tab.last_delivery, draft, now);
                 if ready == Readiness::Dead || tab.session.is_none() {
@@ -512,6 +532,9 @@ impl App {
                         let why = tab.away.clone().unwrap_or_default();
                         stuck.push((from, m.to_label.clone(), why));
                     }
+                    continue;
+                }
+                if m.for_agent && !still_runs(&self.cfg, tab) {
                     continue;
                 }
                 if ready == Readiness::Ready || m.immediate {

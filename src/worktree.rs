@@ -291,7 +291,9 @@ impl Worktree {
         }
         let msg = format!("Merge branch '{}'", self.branch);
         if let Err(e) = git(&self.repo, &["merge", "--no-edit", "-m", &msg, &branch]) {
-            if check.status.code() != Some(0) {
+            // Also after a conflict-free merge: a hook or signing may have failed.
+            // There was no merge in progress before, so this one is ours.
+            if git(&self.repo, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok() {
                 let _ = git(&self.repo, &["merge", "--abort"]);
             }
             return Err(e);
@@ -573,6 +575,29 @@ mod tests {
     fn under_path(under: &Path, branch: &str) -> PathBuf {
         let repo = std::fs::read_dir(under).unwrap().next().unwrap().unwrap();
         repo.path().join(branch)
+    }
+
+    #[test]
+    fn a_failing_hook_leaves_the_repository_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some((root, dir)) = repo("hook") else { return };
+        let (w, _) = create(&dir, "x", &root.join("wt")).unwrap();
+        commit(&w.path, "b.txt", "b\n");
+        commit(&dir, "other.txt", "o\n");
+        sh(&dir, &["config", "core.hooksPath", ".git/hooks"]);
+        let hook = dir.join(".git/hooks/pre-merge-commit");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\necho no >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("a.txt"), "mine\n").unwrap();
+        assert!(w.merge().is_err());
+        assert!(git(&dir, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_err());
+        assert!(!dir.join("b.txt").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "mine\n");
+        // Once the hook is content, it merges.
+        std::fs::remove_file(&hook).unwrap();
+        assert_eq!(w.merge(), Ok("trunk".into()));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

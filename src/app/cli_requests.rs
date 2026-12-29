@@ -215,7 +215,7 @@ impl App {
                     } else {
                         self.waiters.push(Waiter {
                             target,
-                            deadline: Instant::now() + Duration::from_secs(timeout_s),
+                            deadline: Instant::now() + Duration::from_secs(timeout_s.min(MAX_WAIT_SECS)),
                             reply: reply.clone(),
                         });
                         return None;
