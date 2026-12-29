@@ -2806,3 +2806,69 @@ fn cli_output_can_be_cut_short() {
     h.quit();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Asks for a single key twice in a row, then prints the lines it gets.
+const TWO_KEYS_AGENT: &str = r#"
+import sys, termios, tty
+a = termios.tcgetattr(0)
+tty.setcbreak(0)
+for i in "12":
+    print("Go on " + i + "? (y/n)", flush=True)
+    print("answered " + i + " " + sys.stdin.read(1), flush=True)
+termios.tcsetattr(0, termios.TCSANOW, a)
+print("\033[2J\033[Hall answered", flush=True)
+for l in sys.stdin:
+    print("got: " + l.strip(), flush=True)
+"#;
+
+#[test]
+fn answering_prompts_in_a_row_is_not_a_draft() {
+    let dir = temp_dir("twokeys");
+    if python_agent(&dir, "twokeys", TWO_KEYS_AGENT, "").is_none() {
+        return;
+    }
+    let h = Harness::start(&dir, &[]);
+    agent_and_shell(&h, "twokeys", "Go on 1?");
+    h.send(ALT_LEFT);
+    std::thread::sleep(Duration::from_millis(1000));
+    h.text("y");
+    h.wait_for("Go on 2?", 5);
+    std::thread::sleep(Duration::from_millis(1000));
+    h.text("n");
+    h.wait_for("all answered", 5);
+    h.send(ALT_RIGHT);
+    h.text("aiparty send 1 ping-$((3*3))\r");
+    h.wait_for("queued", 5);
+    h.send(ALT_LEFT);
+    h.wait_for("ping-9", 10);
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn text_typed_at_a_prompt_is_a_draft() {
+    let dir = temp_dir("typed");
+    let script = "print('Go on? (y/n)', flush=True)\nwhile True:\n    l = input()\n    print('\\033[2J\\033[Hgot: ' + l, flush=True)\n";
+    if python_agent(&dir, "typist", script, "").is_none() {
+        return;
+    }
+    let h = Harness::start(&dir, &[]);
+    agent_and_shell(&h, "typist", "Go on?");
+    h.send(ALT_LEFT);
+    std::thread::sleep(Duration::from_millis(1000));
+    // Slowly, so that each key finds the prompt with the ones before it.
+    for c in ["n", "o", "t"] {
+        h.text(c);
+        std::thread::sleep(Duration::from_millis(700));
+    }
+    h.send(ALT_RIGHT);
+    h.text("aiparty send 1 ping-$((3*3))\r");
+    h.wait_for("unsent text", 5);
+    h.send(ALT_LEFT);
+    h.send(ENTER);
+    h.wait_for("got: not", 5);
+    h.wait_for("ping-9", 10);
+    assert!(!h.screen().contains("not["), "{}", h.screen());
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}

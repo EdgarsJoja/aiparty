@@ -294,6 +294,27 @@ pub fn draft_after(len: usize, key: &ratatui::crossterm::event::KeyEvent) -> usi
     }
 }
 
+/// Whether a screen changed by no more than the echo of one typed character:
+/// it still shows the same prompt.
+pub fn only_echoed(before: &str, after: &str, typed: char) -> bool {
+    let lines = |s: &str| -> Vec<String> {
+        s.lines()
+            .map(|l| l.split_whitespace().collect::<String>())
+            .filter(|l| !l.is_empty())
+            .collect()
+    };
+    let (before, after) = (lines(before), lines(after));
+    if before.len() != after.len() {
+        return false;
+    }
+    let mut changed = before.iter().zip(&after).filter(|(b, a)| a != b);
+    let echo = |(b, a): (&String, &String)| {
+        a.match_indices(typed)
+            .any(|(i, c)| format!("{}{}", &a[..i], &a[i + c.len()..]) == *b)
+    };
+    changed.next().is_none_or(echo) && changed.next().is_none()
+}
+
 /// Why a queued message for a tab in `status` isn't delivered yet (None: it
 /// is about to be).
 pub fn wait_reason(title: &str, status: AgentStatus, draft: bool) -> Option<String> {
@@ -769,6 +790,17 @@ mod tests {
     use super::*;
 
     const K: &str = "k3y";
+
+    #[test]
+    fn an_echo_is_not_a_new_prompt() {
+        let ask = "done\nGo on 1? (y/n)";
+        assert!(only_echoed(ask, ask, 'y'));
+        assert!(only_echoed(ask, "done\nGo on 1? (y/n) y\n", 'y'));
+        assert!(only_echoed("Go on?\n│ >    │", "Go on?\n│ > é  │", 'é'));
+        assert!(!only_echoed(ask, "done\nGo on 1? (y/n) y\nGo on 2? (y/n)", 'y'));
+        assert!(!only_echoed(ask, "done\nGo on 2? (y/n)", 'y'));
+        assert!(!only_echoed(ask, "yes\nGo on 1? (y/n) y", 'y'));
+    }
 
     /// Parse text written with plain `[[aiparty …]]` markers as tab `K` would print it.
     fn parse(text: &str) -> Vec<BridgeRequest> {

@@ -478,12 +478,12 @@ impl App {
             .profiles
             .iter()
             .map(|p| {
-                let cmd = p.command.split_whitespace().next().unwrap_or("");
+                let (cmd, _) = p.program();
                 let found = cmd.is_empty()
                     || if cmd.contains('/') {
-                        ui::input::expand_tilde(cmd).is_file()
+                        std::path::Path::new(&cmd).is_file()
                     } else {
-                        dirs.iter().any(|d| d.join(cmd).is_file())
+                        dirs.iter().any(|d| d.join(&cmd).is_file())
                     };
                 (p.name.clone(), found)
             })
@@ -604,7 +604,7 @@ impl App {
         tab.briefing_pending = None;
         tab.pending_enter = None;
         tab.draft = 0;
-        tab.answered = false;
+        tab.answered = None;
         tab.seen_cwd = None;
         tab.away = None;
         tab.away_checked = None;
@@ -1190,7 +1190,7 @@ impl App {
                 if new != old {
                     changed = true;
                     if new == AgentStatus::Working {
-                        tab.answered = false;
+                        tab.answered = None;
                         tab.working_since = Some(now);
                     } else if old == AgentStatus::Working {
                         let ran = tab
@@ -1358,18 +1358,21 @@ impl App {
     fn forward_key(&mut self, key: &KeyEvent) {
         let Some(tab) = self.ws_mut().active_mut() else { return };
         let Some(s) = &tab.session else { return };
-        let bytes = key_to_bytes(key, s.application_cursor());
-        s.write(&bytes);
+        let mut draft = messaging::draft_after(tab.draft, key);
+        // One key that answers a prompt isn't text waiting to be sent. More
+        // at the same prompt may be: some take text, or only look like prompts.
+        if let (AgentStatus::NeedsInput, 0, 1, KeyCode::Char(c)) = (tab.status, tab.draft, draft, key.code) {
+            let screen = s.live_screen_text();
+            let same = |(typed, before): &(char, String)| messaging::only_echoed(before, &screen, *typed);
+            if !tab.answered.as_ref().is_some_and(same) {
+                tab.answered = Some((c, screen));
+                draft = 0;
+            }
+        }
+        tab.draft = draft;
+        s.write(&key_to_bytes(key, s.application_cursor()));
         tab.last_input = Some(Instant::now());
         tab.attention = false;
-        let draft = messaging::draft_after(tab.draft, key);
-        // One key that answers a prompt isn't text waiting to be sent. More
-        // than one may be: prompts can take text, or only look like prompts.
-        if tab.status == AgentStatus::NeedsInput && tab.draft == 0 && draft == 1 && !tab.answered {
-            tab.answered = true;
-        } else {
-            tab.draft = draft;
-        }
     }
 
     /// Send a key that answers a tab's prompt (from the approval inbox).
