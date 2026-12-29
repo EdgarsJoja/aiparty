@@ -41,9 +41,8 @@ pub struct Tab {
     /// Roughly how many characters the user typed into the tab without
     /// submitting them (messages wait while there are any).
     pub draft: usize,
-    /// The key the user last answered a prompt with, and the screen before it
-    /// (until the agent works again).
-    pub answered: Option<(char, String)>,
+    /// The key the user last answered a prompt with (until the agent works again).
+    pub answered: Option<crate::messaging::Answer>,
     pub last_delivery: Option<Instant>,
     /// Profile of an agent started by hand in this (shell) tab, while it runs.
     pub detected: Option<String>,

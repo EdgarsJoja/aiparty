@@ -2848,7 +2848,8 @@ fn answering_prompts_in_a_row_is_not_a_draft() {
 #[test]
 fn text_typed_at_a_prompt_is_a_draft() {
     let dir = temp_dir("typed");
-    let script = "print('Go on? (y/n)', flush=True)\nwhile True:\n    l = input()\n    print('\\033[2J\\033[Hgot: ' + l, flush=True)\n";
+    // It blinks a bullet while it waits, as agents do.
+    let script = "import threading, time\ndef blink():\n    for i in range(16):\n        print('\\0337\\033[1;1H' + '● '[i % 2] + '\\0338', end='', flush=True)\n        time.sleep(0.35)\nprint('  editing\\nGo on? (y/n)', flush=True)\nthreading.Thread(target=blink, daemon=True).start()\nwhile True:\n    l = input()\n    print('\\033[2J\\033[Hgot: ' + l, flush=True)\n";
     if python_agent(&dir, "typist", script, "").is_none() {
         return;
     }
@@ -2869,6 +2870,43 @@ fn text_typed_at_a_prompt_is_a_draft() {
     h.wait_for("got: not", 5);
     h.wait_for("ping-9", 10);
     assert!(!h.screen().contains("not["), "{}", h.screen());
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Asks the very same thing twice, on a cleared screen, without an echo.
+const SAME_PROMPT_AGENT: &str = r#"
+import sys, termios, tty
+a = termios.tcgetattr(0)
+tty.setcbreak(0)
+for i in range(2):
+    print("\033[2J\033[HOverwrite? (y/n)", flush=True)
+    sys.stdin.read(1)
+termios.tcsetattr(0, termios.TCSANOW, a)
+print("\033[2J\033[Hall answered", flush=True)
+for l in sys.stdin:
+    print("got: " + l.strip(), flush=True)
+"#;
+
+#[test]
+fn answering_the_same_prompt_twice_is_not_a_draft() {
+    let dir = temp_dir("sameprompt");
+    if python_agent(&dir, "repeater", SAME_PROMPT_AGENT, "").is_none() {
+        return;
+    }
+    let h = Harness::start(&dir, &[]);
+    agent_and_shell(&h, "repeater", "Overwrite?");
+    h.send(ALT_LEFT);
+    for _ in 0..2 {
+        std::thread::sleep(Duration::from_millis(1000));
+        h.text("y");
+    }
+    h.wait_for("all answered", 5);
+    h.send(ALT_RIGHT);
+    h.text("aiparty send 1 ping-$((3*3))\r");
+    h.wait_for("queued", 5);
+    h.send(ALT_LEFT);
+    h.wait_for("ping-9", 10);
     h.quit();
     let _ = std::fs::remove_dir_all(&dir);
 }

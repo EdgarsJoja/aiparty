@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::event::TabId;
 use crate::pty::AgentStatus;
+use crate::pty::status::{ECHO_WINDOW, prompt_id, prompt_lines};
 
 /// Keep at most this many messages per workspace.
 pub const MAX_MESSAGES: usize = 200;
@@ -294,13 +295,33 @@ pub fn draft_after(len: usize, key: &ratatui::crossterm::event::KeyEvent) -> usi
     }
 }
 
-/// Whether a screen changed by no more than the echo of one typed character:
-/// it still shows the same prompt.
-pub fn only_echoed(before: &str, after: &str, typed: char) -> bool {
+/// A key the user answered a prompt with.
+#[derive(Debug)]
+pub struct Answer {
+    pub key: char,
+    pub at: Instant,
+    /// What the screen said before it.
+    pub screen: String,
+}
+
+impl Answer {
+    /// Whether the prompt on `screen` is still the one this key went to, so
+    /// that the key may be text typed there. `last_output`: the tab's.
+    pub fn same_prompt(&self, screen: &str, last_output: Option<Instant>, now: Instant) -> bool {
+        // Typed text would show by now. If the agent printed something and yet
+        // the screen is as before, it asks the same thing again.
+        let asked_again = now.saturating_duration_since(self.at) >= ECHO_WINDOW
+            && last_output.is_some_and(|o| o > self.at)
+            && prompt_id(&self.screen) == prompt_id(screen);
+        !asked_again && only_echoed(&self.screen, screen, self.key)
+    }
+}
+
+/// Whether a screen changed by no more than the echo of one typed character.
+fn only_echoed(before: &str, after: &str, typed: char) -> bool {
     let lines = |s: &str| -> Vec<String> {
-        s.lines()
+        prompt_lines(s)
             .map(|l| l.split_whitespace().collect::<String>())
-            .filter(|l| !l.is_empty())
             .collect()
     };
     let (before, after) = (lines(before), lines(after));
@@ -800,6 +821,22 @@ mod tests {
         assert!(!only_echoed(ask, "done\nGo on 1? (y/n) y\nGo on 2? (y/n)", 'y'));
         assert!(!only_echoed(ask, "done\nGo on 2? (y/n)", 'y'));
         assert!(!only_echoed(ask, "yes\nGo on 1? (y/n) y", 'y'));
+        // A blinking bullet elsewhere doesn't matter.
+        assert!(only_echoed("● edit\nGo on?", "  edit\nGo on? y", 'y'));
+
+        // The same screen again: asked again if it was printed since.
+        let at = Instant::now();
+        let answer = Answer {
+            key: 'y',
+            at,
+            screen: ask.into(),
+        };
+        let ms = |n| at + Duration::from_millis(n);
+        assert!(!answer.same_prompt(ask, Some(ms(50)), ms(1000)));
+        // Nothing printed, or too soon to tell: it may be text.
+        assert!(answer.same_prompt(ask, Some(at), ms(1000)));
+        assert!(answer.same_prompt(ask, Some(ms(50)), ms(100)));
+        assert!(answer.same_prompt("done\nGo on 1? (y/n) y", Some(ms(50)), ms(1000)));
     }
 
     /// Parse text written with plain `[[aiparty …]]` markers as tab `K` would print it.

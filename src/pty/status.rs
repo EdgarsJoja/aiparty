@@ -37,18 +37,25 @@ pub struct StatusInput<'a> {
     pub same_prompt: bool,
 }
 
-/// Identifies what a screen says, whatever its animations do: agents blink a
-/// bullet, or move a cursor, at the start of a line while they wait.
+/// What a screen says, line by line, whatever its animations do: agents blink
+/// a bullet, or move a cursor, at the start of a line while they wait.
+pub fn prompt_lines(screen: &str) -> impl Iterator<Item = &str> {
+    let marks = |c: char| "●○⏺◐◓◑◒✢✳✶✻✽·❯›".contains(c) || ('\u{2800}'..='\u{28ff}').contains(&c);
+    screen
+        .lines()
+        .map(move |l| {
+            let l = l.trim();
+            l.strip_prefix(marks).unwrap_or(l).trim_start()
+        })
+        .filter(|l| !l.is_empty())
+}
+
+/// Identifies what a screen says (see `prompt_lines`).
 pub fn prompt_id(screen: &str) -> u64 {
     use std::hash::{Hash, Hasher};
-    let marks = |c: char| "●○⏺◐◓◑◒✢✳✶✻✽·❯›".contains(c) || ('\u{2800}'..='\u{28ff}').contains(&c);
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    for l in screen.lines() {
-        let l = l.trim();
-        let l = l.strip_prefix(marks).unwrap_or(l).trim_start();
-        if !l.is_empty() {
-            l.hash(&mut h);
-        }
+    for l in prompt_lines(screen) {
+        l.hash(&mut h);
     }
     h.finish()
 }

@@ -1363,9 +1363,14 @@ impl App {
         // at the same prompt may be: some take text, or only look like prompts.
         if let (AgentStatus::NeedsInput, 0, 1, KeyCode::Char(c)) = (tab.status, tab.draft, draft, key.code) {
             let screen = s.live_screen_text();
-            let same = |(typed, before): &(char, String)| messaging::only_echoed(before, &screen, *typed);
+            let now = Instant::now();
+            let same = |a: &messaging::Answer| a.same_prompt(&screen, s.last_output(), now);
             if !tab.answered.as_ref().is_some_and(same) {
-                tab.answered = Some((c, screen));
+                tab.answered = Some(messaging::Answer {
+                    key: c,
+                    at: now,
+                    screen,
+                });
                 draft = 0;
             }
         }
