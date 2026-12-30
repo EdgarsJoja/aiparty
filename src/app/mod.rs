@@ -18,8 +18,8 @@ use crate::event::{AppEvent, TabId, spawn_input_thread};
 use crate::ipc::{self, Op, Response};
 use crate::keymap::{Keymap, key_to_bytes};
 use crate::messaging::{self, EnterStep, Message, MsgKind, MsgState, PendingEnter, Readiness};
-use crate::model::{Conversation, Tab, Workspace, ago};
-use crate::notify::{Level, Notifier, NotifyKind, Request};
+use crate::model::{Conversation, Stopped, Tab, Workspace, ago};
+use crate::notify::{Level, Notifier, NotifyKind, Request, Stop, Verdict};
 use crate::persistence::{self, SavedState};
 use crate::pty::status::{StatusInput, detect, prompt_id};
 use crate::pty::{AgentStatus, PtySession, SpawnSpec};
@@ -114,6 +114,8 @@ struct Waiter {
 /// The longest `aiparty wait` and `ask` wait (any number may come from the CLI).
 const MAX_WAIT_SECS: u64 = 24 * 3600;
 
+/// How often an agent that went quiet is asked what it is doing.
+const ASK_AGENT: Duration = Duration::from_millis(500);
 const FRAME: Duration = Duration::from_millis(16);
 const TICK: Duration = Duration::from_millis(100);
 /// A process that fails this soon, without any input, couldn't continue its
@@ -655,6 +657,8 @@ impl App {
         };
         tab.status = AgentStatus::Starting;
         tab.working_since = None;
+        tab.stopped = None;
+        tab.handed_over = false;
         match PtySession::spawn(tab.id, &spec, self.tx.clone()) {
             Ok(s) => {
                 tab.session = Some(s);
@@ -1184,44 +1188,74 @@ impl App {
                     .find(|p| p.name == tab.effective_profile())
                     .map(|p| p.notify)
                     .unwrap_or(true);
-                let body = format!("in workspace {}", ws.name);
-
-                let mut kind = None;
                 if new != old {
                     changed = true;
                     if new == AgentStatus::Working {
                         tab.answered = None;
-                        tab.working_since = Some(now);
+                        // It only paused: the same work goes on.
+                        let paused = tab.stopped.take().and_then(|p| p.since);
+                        tab.working_since = paused.or(Some(now));
                     } else if old == AgentStatus::Working {
-                        let ran = tab
-                            .working_since
-                            .map(|t| now.saturating_duration_since(t))
-                            .unwrap_or_default();
-                        if new == AgentStatus::Idle && ran >= min_run {
-                            kind = Some((NotifyKind::Finished, format!("{} finished", tab.title)));
-                        }
-                        tab.working_since = None;
+                        tab.stopped = Some(Stopped::new(now, tab.working_since.take()));
                     }
                     if new == AgentStatus::NeedsInput {
-                        kind = Some((NotifyKind::NeedsInput, format!("{} is waiting for input", tab.title)));
+                        let since = tab.stopped.take().and_then(|p| p.since);
+                        tab.stopped = Some(Stopped {
+                            prompt: true,
+                            ..Stopped::new(now, since)
+                        });
+                    } else if old == AgentStatus::NeedsInput {
+                        tab.stopped.take_if(|p| p.prompt);
                     }
                     tab.status = new;
                 }
-                if bell && kind.is_none() && new != AgentStatus::Working {
-                    kind = Some((NotifyKind::NeedsInput, format!("{} needs attention", tab.title)));
+                if bell {
+                    tab.stopped.get_or_insert_with(|| Stopped::new(now, None)).bell = true;
                 }
-                if let Some((k, title)) = kind {
-                    // A bell while it waits already doesn't restart the wait.
-                    if new != old || new != AgentStatus::NeedsInput {
-                        tab.last_event = Some((k, now));
+                if let Some(stopped) = &mut tab.stopped {
+                    stopped.seen |= visible;
+                    if stopped.activity.is_none_or(|(_, t)| now.duration_since(t) >= ASK_AGENT) {
+                        let fg = s.foreground_command().and_then(|(pid, _)| u32::try_from(pid).ok());
+                        let mut pids = [fg, s.child_pid()].into_iter().flatten();
+                        stopped.activity = Some((pids.find_map(crate::claude_sessions::activity), now));
                     }
+                }
+                let verdict = match &tab.stopped {
+                    Some(p) => Stop {
+                        quiet: now.saturating_duration_since(p.at),
+                        ran: p.since.map(|t| p.at.saturating_duration_since(t)).unwrap_or_default(),
+                        prompt: p.prompt,
+                        bell: p.bell,
+                        activity: p.activity.and_then(|(a, _)| a),
+                        queued: ws
+                            .messages
+                            .iter()
+                            .any(|m| m.to == tab.id && m.state == MsgState::Queued),
+                        handed_on: self.cfg.messaging.enabled && ws.tasks.others_go_on(tab.id) && !tab.user_led(),
+                        handed_over: tab.handed_over && !ws.tasks.has_claimed(tab.id),
+                        told: tab.told(),
+                    }
+                    .verdict(min_run),
+                    None => Verdict::Wait,
+                };
+                if verdict != Verdict::Wait
+                    && let Some(stopped) = tab.stopped.take()
+                    && let Verdict::Tell(k, what) = verdict
+                {
+                    // A bell while it waits already doesn't restart the wait.
+                    if stopped.prompt || new != AgentStatus::NeedsInput {
+                        tab.last_event = Some((k, stopped.at));
+                    }
+                    let visible = visible || stopped.seen;
+                    changed = true;
                     if !visible {
                         tab.attention = true;
-                        changed = true;
                         if k == NotifyKind::NeedsInput {
                             flash = true;
                         }
                     }
+                    let title = format!("{} {what}", tab.title);
+                    let body = format!("in workspace {}", ws.name);
                     events.push((tab.id, k, visible, profile_notify, title, body));
                 }
                 any_working |= tab.status == AgentStatus::Working;
@@ -1374,6 +1408,10 @@ impl App {
                 draft = 0;
             }
         }
+        // An answer to a prompt isn't new work.
+        if tab.status != AgentStatus::NeedsInput {
+            tab.handed_over = false;
+        }
         tab.draft = draft;
         s.write(&key_to_bytes(key, s.application_cursor()));
         tab.last_input = Some(Instant::now());
@@ -1439,6 +1477,7 @@ impl App {
         s.write(&messaging::paste_bytes(text, s.bracketed_paste()));
         if let Some(t) = self.ws_mut().active_mut() {
             t.last_input = Some(Instant::now());
+            t.handed_over = false;
             t.draft += text.chars().count().max(1);
         }
     }

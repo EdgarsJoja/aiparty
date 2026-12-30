@@ -374,6 +374,7 @@ impl App {
                 s.write(&messaging::paste_bytes(text, s.bracketed_paste()));
             }
             tab.last_delivery = Some(now);
+            tab.handed_over = false;
             // Never run blocks that aiparty itself typed in (e.g. the briefing).
             for b in messaging::parse_bridge_blocks(text, &tab.bridge_key) {
                 tab.bridge_seen.insert(b.hash);

@@ -90,7 +90,7 @@ Rename, Confirm, ProfileEditor, Compose, ChangeAgent); the last one receives inp
 ### Notifications
 - A `Notifier` (`notify.rs`) subscribes to `AgentStatus` transitions and fires on these events:
   - `→ NeedsInput`: "claude in backend-api is waiting for input" (a BEL from the program counts too),
-  - `Working → Idle` after a run longer than N seconds: "task finished",
+  - `Working → Idle` after a run longer than N seconds, once it is clear that nothing goes on (`Stop::verdict`): "task finished",
   - `→ Exited(code≠0)`: "agent crashed".
 - Channels, each switched on or off separately: **desktop** (`notify-rust`), **terminal bell / OSC 9 / OSC 777** (works over SSH and in kitty, wezterm and iTerm), and **in-app toast** (a small popup in the corner for ~4 s, plus a badge on the tab and on the workspace in the Manager).
 - Rules: by default, the tab you are looking at doesn't notify on any channel (`notify_visible_tab`). Per-event toggles. A cooldown per tab (default 30 s) prevents spam. "Do not disturb" mode (Alt+D) keeps in-app badges and silences everything else.

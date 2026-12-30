@@ -44,6 +44,32 @@ fn conversation_from(pid: u32, front: &Value) -> Option<Conversation> {
     })
 }
 
+/// What Claude Code says it is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Activity {
+    /// At work, or its background agents are (then the screen may be quiet).
+    Busy,
+    /// It asks the user something.
+    Waiting,
+}
+
+/// What the claude process `pid` is doing. None if it is idle or doesn't say
+/// (an older version, parked, or not Claude Code).
+pub fn activity(pid: u32) -> Option<Activity> {
+    activity_from(pid, &read_json(&sessions_dir()?.join(format!("{pid}.json")))?)
+}
+
+fn activity_from(pid: u32, front: &Value) -> Option<Activity> {
+    if front.get("pid").and_then(Value::as_u64) != Some(pid as u64) || front.get("parkedJobId").is_some() {
+        return None;
+    }
+    match front.get("status")?.as_str()? {
+        "busy" => Some(Activity::Busy),
+        "waiting" => Some(Activity::Waiting),
+        _ => None,
+    }
+}
+
 /// Why the claude process `pid` isn't showing its own conversation (so input
 /// typed into its terminal would go elsewhere), or None if it is, or `pid`
 /// isn't Claude Code.
@@ -98,6 +124,17 @@ mod tests {
         assert_eq!(conversation_from(7, &parked), None);
         let option = json!({"pid": 7, "sessionId": "--evil", "cwd": "/src"});
         assert_eq!(conversation_from(7, &option), None);
+    }
+
+    #[test]
+    fn activity_is_what_it_says() {
+        let of = |front: Value| activity_from(7, &front);
+        assert_eq!(of(json!({"pid": 7, "status": "busy"})), Some(Activity::Busy));
+        assert_eq!(of(json!({"pid": 7, "status": "waiting"})), Some(Activity::Waiting));
+        assert_eq!(of(json!({"pid": 7, "status": "idle"})), None);
+        assert_eq!(of(json!({"pid": 7})), None);
+        assert_eq!(of(json!({"pid": 8, "status": "busy"})), None);
+        assert_eq!(of(json!({"pid": 7, "status": "busy", "parkedJobId": "x"})), None);
     }
 
     #[test]

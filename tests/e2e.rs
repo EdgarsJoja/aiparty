@@ -1404,6 +1404,67 @@ briefing = "none"
 }
 
 #[test]
+fn an_agent_whose_sub_agents_work_is_not_finished() {
+    let dir = temp_dir("busy");
+    let cfg_dir = dir.join("cfg/aiparty");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::create_dir_all(dir.join("claude/sessions")).unwrap();
+    // Works, goes quiet while it says it is busy, and only then is done.
+    std::fs::write(
+        dir.join("agent.sh"),
+        r#"
+say() { echo "{\"pid\": $$, \"status\": \"$1\"}" > "$CLAUDE_CONFIG_DIR/sessions/$$.json"; }
+say busy
+for i in 1 2 3 4 5 6; do echo "step $i"; sleep 0.5; done
+sleep 9
+say idle
+sleep 60
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        cfg_dir.join("config.toml"),
+        format!(
+            r#"
+[notifications]
+desktop = false
+bell = false
+finished_min_secs = 2
+
+[[profile]]
+name = "shell"
+command = ""
+
+[[profile]]
+name = "fake-agent"
+command = "/bin/sh"
+args = ["{}"]
+icon = "*"
+briefing = "none"
+"#,
+            dir.join("agent.sh").display()
+        ),
+    )
+    .unwrap();
+    let claude = dir.join("claude");
+    let h = Harness::start_with(&dir, &dir, &[], &[("CLAUDE_CONFIG_DIR", claude.to_str().unwrap())]);
+    h.send(b"\x1bt");
+    h.wait_for("fake-agent", 3);
+    h.text("fake");
+    h.send(ENTER);
+    h.wait_gone("New tab", 3);
+    h.wait_for("step 6", 8);
+    h.send(ALT_LEFT);
+    h.wait_gone("step 6", 3);
+    // Quiet for longer than a finished agent has to be.
+    std::thread::sleep(Duration::from_millis(7500));
+    assert!(!h.screen().contains("fake-agent finished"), "{}", h.screen());
+    h.wait_for("fake-agent finished", 8);
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn edit_workspace_with_folder_picker() {
     let dir = temp_dir("edit").canonicalize().unwrap();
     std::fs::create_dir_all(dir.join("a/b")).unwrap();

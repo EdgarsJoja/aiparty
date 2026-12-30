@@ -63,6 +63,15 @@ impl App {
         let titles: Vec<String> = ws.tabs.iter().map(|t| t.title.clone()).collect();
         let resolve = |q: &str| messaging::resolve_tab(&titles, q);
         let me = ws.tabs[ti].id;
+        // Whoever gave it the task, or wants the review, hears of it. One it
+        // made for itself is only a step of its work.
+        let hands_over = match &op {
+            Op::Task {
+                task: TaskOp::Done { id, .. },
+            } => ws.tasks.get(*id).is_some_and(|t| t.by.tab != Some(me)),
+            Op::Review { review } => !matches!(review, ReviewOp::Show { .. }),
+            _ => false,
+        };
         let result = match op {
             Op::Ask { tab, body, timeout_s } => match resolve(&tab) {
                 Ok(i) => match self.ask(wi, ti, i, body, timeout_s, reply) {
@@ -129,6 +138,9 @@ impl App {
             }
             _ => Err("not supported".into()),
         };
+        if hands_over && result.is_ok() {
+            self.workspaces[wi].tabs[ti].handed_over = true;
+        }
         Some(match result {
             Ok(t) => Response::ok(t),
             Err(e) => Response::err(e),
@@ -1411,6 +1423,35 @@ mod tests {
         commit("four");
         assert!(app.unreviewed(&wt).unwrap().contains("after the review"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn who_handed_over_its_work_rests() {
+        let (mut app, ids) = app();
+        let task = |app: &mut App, tab: TabId, op: TaskOp| {
+            assert!(call(app, tab, Op::Task { task: op }).0.unwrap().ok);
+        };
+        let done = |id| TaskOp::Done {
+            id,
+            result: "did it".into(),
+        };
+        let user = Who {
+            tab: None,
+            name: "the user".into(),
+        };
+        // A step it made for itself: the user still waits for the whole.
+        let own = App::who(&app.workspaces[0].tabs[0]);
+        let tasks = &mut app.workspaces[0].tasks;
+        tasks.add("step", "", vec![], Some(own.clone()), own.clone()).unwrap();
+        tasks.add("work", "", vec![], Some(own), user).unwrap();
+        task(&mut app, ids[0], TaskOp::Claim { id: Some(1) });
+        task(&mut app, ids[0], done(1));
+        assert!(!app.workspaces[0].tabs[0].handed_over);
+        task(&mut app, ids[0], TaskOp::Claim { id: Some(2) });
+        assert!(app.workspaces[0].tasks.has_claimed(ids[0]));
+        task(&mut app, ids[0], done(2));
+        assert!(app.workspaces[0].tabs[0].handed_over);
+        assert!(!app.workspaces[0].tasks.has_claimed(ids[0]));
     }
 
     #[test]

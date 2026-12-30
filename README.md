@@ -294,8 +294,12 @@ needing you, the terminal frame flashes, and the terminal's title says how many 
 can be turned off in Settings → Appearance. The same toast raised again is counted (`×3`) instead of repeated, and
 toasts that don't fit are summed up as "+N more". There's a cooldown per tab, and DND
 (Alt+D) silences everything except badges. The line beside the logo names the next tab that needs you and since when (Alt+N or a
-click opens it; waiting and crashed tabs go first), or else who has been working longest. By default the tab you are looking at doesn't notify, and "finished" means
-it worked for at least 30 s. All of this can be toggled in **Settings → Notifications**, and each agent profile can
+click opens it; waiting and crashed tabs go first), or else who has been working longest. By default the tab you are looking at doesn't notify.
+
+"Finished" means it worked for at least 30 s and then stayed quiet for 5 s. You are not told while work goes on: when
+Claude Code says it is still busy (e.g. its sub-agents run in the background), a message is about to be typed in, or the
+tab handed its task in or gave its review. You hear of the task itself when it is done, or when it needs you. Prompts are
+told at once. All of this can be toggled in **Settings → Notifications**, and each agent profile can
 opt out with `notify = false`.
 
 **Approval inbox** (Alt+Y). Lists every agent that waits for you, in all workspaces, longest wait first, with the live

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use crate::claude_sessions::Activity;
 use crate::config::NotificationConfig;
 use crate::event::TabId;
 
@@ -116,6 +117,74 @@ pub struct Delivery {
 impl Delivery {
     pub fn none(&self) -> bool {
         !self.desktop && !self.bell && !self.toast
+    }
+}
+
+/// An agent must be quiet this long before it counts as finished: many go on
+/// by themselves after a pause.
+pub const FINISH_SETTLE: Duration = Duration::from_secs(5);
+
+/// An agent stopped working. The user isn't told before it is clear that it
+/// needs them (see `verdict`); working again cancels it.
+#[derive(Debug, Clone, Default)]
+pub struct Stop {
+    /// How long it has been quiet.
+    pub quiet: Duration,
+    /// How long it had worked.
+    pub ran: Duration,
+    /// Its screen shows a prompt.
+    pub prompt: bool,
+    /// It rang the bell.
+    pub bell: bool,
+    /// What the agent itself says.
+    pub activity: Option<Activity>,
+    /// A message is about to be typed in, so it will go on.
+    pub queued: bool,
+    /// Others go on with its work, or the user hears of the result another way.
+    pub handed_on: bool,
+    /// Same, but for a bell too: it handed its work over itself.
+    pub handed_over: bool,
+    /// What the user was told since they (or a message) last gave it something.
+    pub told: Option<NotifyKind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Not clear yet.
+    Wait,
+    /// Nothing the user has to know.
+    Drop,
+    /// Tell them: what happened, and how to say it after the tab's title.
+    Tell(NotifyKind, &'static str),
+}
+
+impl Stop {
+    pub fn verdict(&self, min_run: Duration) -> Verdict {
+        const ASKS: Verdict = Verdict::Tell(NotifyKind::NeedsInput, "is waiting for input");
+        let busy = self.activity == Some(Activity::Busy);
+        let settled = self.quiet >= FINISH_SETTLE;
+        if self.prompt {
+            // A busy agent may only print text that looks like a prompt. One
+            // that stays is told anyway: better once too often than never.
+            return if busy && !settled { Verdict::Wait } else { ASKS };
+        }
+        if self.activity == Some(Activity::Waiting) {
+            return match self.told {
+                Some(NotifyKind::NeedsInput) => Verdict::Drop,
+                _ => ASKS,
+            };
+        }
+        if busy || self.queued || !settled {
+            return Verdict::Wait;
+        }
+        if self.ran >= min_run && !self.handed_on && !self.handed_over {
+            return Verdict::Tell(NotifyKind::Finished, "finished");
+        }
+        // Agents also ring to remind of what the user was told already.
+        if self.bell && !self.handed_over && self.told.is_none() {
+            return Verdict::Tell(NotifyKind::NeedsInput, "needs attention");
+        }
+        Verdict::Drop
     }
 }
 
@@ -293,6 +362,61 @@ mod tests {
             title: "t",
             body: "b",
         }
+    }
+
+    #[test]
+    fn only_a_stop_that_needs_the_user_is_told() {
+        const MIN: Duration = Duration::from_secs(30);
+        let finished = Verdict::Tell(NotifyKind::Finished, "finished");
+        let asks = Verdict::Tell(NotifyKind::NeedsInput, "is waiting for input");
+        let rang = Verdict::Tell(NotifyKind::NeedsInput, "needs attention");
+        let long = Stop {
+            quiet: FINISH_SETTLE,
+            ran: MIN,
+            ..Stop::default()
+        };
+        let short = Stop {
+            ran: Duration::from_secs(3),
+            ..long.clone()
+        };
+        let check = |s: Stop, want: Verdict| assert_eq!(s.verdict(MIN), want, "{s:?}");
+        check(long.clone(), finished);
+        check(short.clone(), Verdict::Drop);
+        let with = |s: &Stop, f: fn(&mut Stop)| {
+            let mut s = s.clone();
+            f(&mut s);
+            s
+        };
+        // It may go on: just quiet, sub-agents at work, or a message comes.
+        check(with(&long, |s| s.quiet = Duration::from_secs(1)), Verdict::Wait);
+        check(with(&long, |s| s.activity = Some(Activity::Busy)), Verdict::Wait);
+        check(with(&long, |s| s.queued = true), Verdict::Wait);
+        // Others go on.
+        check(with(&long, |s| s.handed_on = true), Verdict::Drop);
+        check(with(&long, |s| s.handed_over = true), Verdict::Drop);
+        // Questions are told at once, whoever goes on.
+        let asking = |s: &mut Stop| {
+            s.quiet = Duration::ZERO;
+            s.handed_over = true;
+            s.activity = Some(Activity::Waiting);
+        };
+        check(with(&short, asking), asks);
+        let mut again = with(&short, asking);
+        again.told = Some(NotifyKind::NeedsInput);
+        check(again, Verdict::Drop);
+        let prompt = Stop {
+            prompt: true,
+            ..Stop::default()
+        };
+        check(prompt.clone(), asks);
+        let printed = with(&prompt, |s| s.activity = Some(Activity::Busy));
+        check(printed.clone(), Verdict::Wait);
+        check(with(&printed, |s| s.quiet = FINISH_SETTLE), asks);
+        // A bell counts, unless it repeats what was told.
+        let bell = with(&short, |s| s.bell = true);
+        check(bell.clone(), rang);
+        check(with(&bell, |s| s.told = Some(NotifyKind::Finished)), Verdict::Drop);
+        check(with(&bell, |s| s.handed_over = true), Verdict::Drop);
     }
 
     #[test]

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
+use crate::claude_sessions::Activity;
 use crate::collab::{Claim, TaskList};
 use crate::event::TabId;
 use crate::messaging::{Message, MsgState, PendingEnter};
@@ -28,6 +29,10 @@ pub struct Tab {
     pub spawn_error: Option<String>,
     pub last_input: Option<Instant>,
     pub working_since: Option<Instant>,
+    /// It stopped working, and the user wasn't told (yet).
+    pub stopped: Option<Stopped>,
+    /// It handed its work over (a task or a review) and got nothing new since.
+    pub handed_over: bool,
     /// What the screen said while it waits for input (see `prompt_id`).
     pub prompt: Option<u64>,
     /// Something happened while the tab wasn't visible.
@@ -78,7 +83,46 @@ pub struct Tab {
     pub helper_for: Option<PathBuf>,
 }
 
+/// When and how a tab stopped working (see `notify::Stop`).
+#[derive(Debug, Clone)]
+pub struct Stopped {
+    pub at: Instant,
+    /// When the work began that it stopped.
+    pub since: Option<Instant>,
+    pub prompt: bool,
+    pub bell: bool,
+    /// The user saw it: the tab was on screen.
+    pub seen: bool,
+    /// What the agent says it is doing, and when we looked.
+    pub activity: Option<(Option<Activity>, Instant)>,
+}
+
+impl Stopped {
+    pub fn new(at: Instant, since: Option<Instant>) -> Stopped {
+        Stopped {
+            at,
+            since,
+            prompt: false,
+            bell: false,
+            seen: false,
+            activity: None,
+        }
+    }
+}
+
 impl Tab {
+    /// What the user was told since they, or a message, last gave it something.
+    pub fn told(&self) -> Option<NotifyKind> {
+        let started = self.session.as_ref().map(|s| s.started());
+        let given = [started, self.last_input, self.last_delivery]
+            .into_iter()
+            .flatten()
+            .max();
+        self.last_event
+            .filter(|(_, at)| given.is_none_or(|g| *at > g))
+            .map(|(kind, _)| kind)
+    }
+
     /// Waiting for input, or something happened in it that you haven't seen.
     pub fn needs_you(&self) -> bool {
         self.attention || self.status == AgentStatus::NeedsInput
@@ -87,6 +131,11 @@ impl Tab {
     /// Needs you and can't go on by itself: waiting for input, or crashed.
     pub fn is_blocked(&self) -> bool {
         self.status == AgentStatus::NeedsInput || (self.attention && matches!(self.status, AgentStatus::Exited(_)))
+    }
+
+    /// The user typed into it after it last got a message.
+    pub fn user_led(&self) -> bool {
+        self.last_input > self.last_delivery
     }
 
     /// The profile that describes what currently runs in the tab.
@@ -118,6 +167,8 @@ impl Tab {
             spawn_error: None,
             last_input: None,
             working_since: None,
+            stopped: None,
+            handed_over: false,
             prompt: None,
             attention: false,
             last_event: None,

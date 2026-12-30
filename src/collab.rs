@@ -134,6 +134,10 @@ impl Task {
         self.state == TaskState::Claimed && self.failed >= limit
     }
 
+    fn is_owner(&self, tab: TabId) -> bool {
+        self.owner.as_ref().is_some_and(|o| o.tab == Some(tab))
+    }
+
     /// Its owner alone can't call it done.
     pub fn is_gated(&self) -> bool {
         !self.reviews.is_empty() || !self.checks.is_empty()
@@ -223,6 +227,21 @@ pub struct TaskList {
 }
 
 impl TaskList {
+    /// A tab still has a task to work on.
+    pub fn has_claimed(&self, tab: TabId) -> bool {
+        self.tasks
+            .iter()
+            .any(|t| t.state == TaskState::Claimed && t.is_owner(tab))
+    }
+
+    /// A tab can rest without the user: its task is in review, or its own
+    /// review is missing, of which aiparty reminds it (see `remind_reviewers`).
+    pub fn others_go_on(&self, tab: TabId) -> bool {
+        let asked = |r: &Review| r.verdict.is_none() && r.by.as_ref().is_some_and(|w| w.tab == Some(tab));
+        let in_review = |t: &Task| t.state == TaskState::Review && (t.is_owner(tab) || t.reviews.iter().any(asked));
+        !self.has_claimed(tab) && self.tasks.iter().any(in_review)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.last_id == 0
     }
