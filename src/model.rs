@@ -31,6 +31,8 @@ pub struct Tab {
     pub working_since: Option<Instant>,
     /// It stopped working, and the user wasn't told (yet).
     pub stopped: Option<Stopped>,
+    /// The question the user was last told of (see `prompt_id`).
+    pub asked: Option<u64>,
     /// It handed its work over (a task or a review) and got nothing new since.
     pub handed_over: bool,
     /// What the screen said while it waits for input (see `prompt_id`).
@@ -111,16 +113,14 @@ impl Stopped {
 }
 
 impl Tab {
-    /// What the user was told since they, or a message, last gave it something.
-    pub fn told(&self) -> Option<NotifyKind> {
+    /// The user was told something since they, or a message, last gave it something.
+    pub fn told(&self) -> bool {
         let started = self.session.as_ref().map(|s| s.started());
         let given = [started, self.last_input, self.last_delivery]
             .into_iter()
             .flatten()
             .max();
-        self.last_event
-            .filter(|(_, at)| given.is_none_or(|g| *at > g))
-            .map(|(kind, _)| kind)
+        self.last_event.is_some_and(|(_, at)| given.is_none_or(|g| at > g))
     }
 
     /// Waiting for input, or something happened in it that you haven't seen.
@@ -168,6 +168,7 @@ impl Tab {
             last_input: None,
             working_since: None,
             stopped: None,
+            asked: None,
             handed_over: false,
             prompt: None,
             attention: false,

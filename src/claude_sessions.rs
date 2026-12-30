@@ -21,7 +21,19 @@ fn sessions_dir() -> Option<PathBuf> {
 }
 
 fn read_json(path: &Path) -> Option<Value> {
-    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    use std::io::Read;
+    // Others may write to the folder: never wait for a pipe, or read without end.
+    const MAX: u64 = 1024 * 1024;
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX)
+        .read_to_string(&mut text)
+        .ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 /// The conversation claude process `pid` shows: its id and the folder it

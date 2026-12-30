@@ -124,6 +124,9 @@ impl Delivery {
 /// by themselves after a pause.
 pub const FINISH_SETTLE: Duration = Duration::from_secs(5);
 
+/// Output for less than this may be just a redraw.
+const REAL_WORK: Duration = Duration::from_secs(3);
+
 /// An agent stopped working. The user isn't told before it is clear that it
 /// needs them (see `verdict`); working again cancels it.
 #[derive(Debug, Clone, Default)]
@@ -144,8 +147,10 @@ pub struct Stop {
     pub handed_on: bool,
     /// Same, but for a bell too: it handed its work over itself.
     pub handed_over: bool,
-    /// What the user was told since they (or a message) last gave it something.
-    pub told: Option<NotifyKind>,
+    /// The user was told something since they (or a message) last gave it something.
+    pub told: bool,
+    /// They were told of the very question it shows.
+    pub same_question: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,10 +174,7 @@ impl Stop {
             return if busy && !settled { Verdict::Wait } else { ASKS };
         }
         if self.activity == Some(Activity::Waiting) {
-            return match self.told {
-                Some(NotifyKind::NeedsInput) => Verdict::Drop,
-                _ => ASKS,
-            };
+            return if self.same_question { Verdict::Drop } else { ASKS };
         }
         if busy || self.queued || !settled {
             return Verdict::Wait;
@@ -181,7 +183,7 @@ impl Stop {
             return Verdict::Tell(NotifyKind::Finished, "finished");
         }
         // Agents also ring to remind of what the user was told already.
-        if self.bell && !self.handed_over && self.told.is_none() {
+        if self.bell && !self.handed_over && (!self.told || self.ran >= REAL_WORK) {
             return Verdict::Tell(NotifyKind::NeedsInput, "needs attention");
         }
         Verdict::Drop
@@ -376,7 +378,7 @@ mod tests {
             ..Stop::default()
         };
         let short = Stop {
-            ran: Duration::from_secs(3),
+            ran: Duration::from_secs(2),
             ..long.clone()
         };
         let check = |s: Stop, want: Verdict| assert_eq!(s.verdict(MIN), want, "{s:?}");
@@ -402,7 +404,9 @@ mod tests {
         };
         check(with(&short, asking), asks);
         let mut again = with(&short, asking);
-        again.told = Some(NotifyKind::NeedsInput);
+        again.told = true;
+        check(again.clone(), asks); // another question
+        again.same_question = true;
         check(again, Verdict::Drop);
         let prompt = Stop {
             prompt: true,
@@ -415,7 +419,9 @@ mod tests {
         // A bell counts, unless it repeats what was told.
         let bell = with(&short, |s| s.bell = true);
         check(bell.clone(), rang);
-        check(with(&bell, |s| s.told = Some(NotifyKind::Finished)), Verdict::Drop);
+        let repeat = with(&bell, |s| s.told = true);
+        check(repeat.clone(), Verdict::Drop);
+        check(with(&repeat, |s| s.ran = REAL_WORK), rang);
         check(with(&bell, |s| s.handed_over = true), Verdict::Drop);
     }
 

@@ -1416,7 +1416,7 @@ fn an_agent_whose_sub_agents_work_is_not_finished() {
 say() { echo "{\"pid\": $$, \"status\": \"$1\"}" > "$CLAUDE_CONFIG_DIR/sessions/$$.json"; }
 say busy
 for i in 1 2 3 4 5 6; do echo "step $i"; sleep 0.5; done
-sleep 9
+sleep 12
 say idle
 sleep 60
 "#,
@@ -1454,12 +1454,76 @@ briefing = "none"
     h.send(ENTER);
     h.wait_gone("New tab", 3);
     h.wait_for("step 6", 8);
+    // It goes quiet on screen: that isn't its end yet.
+    std::thread::sleep(Duration::from_millis(2500));
     h.send(ALT_LEFT);
     h.wait_gone("step 6", 3);
     // Quiet for longer than a finished agent has to be.
     std::thread::sleep(Duration::from_millis(7500));
     assert!(!h.screen().contains("fake-agent finished"), "{}", h.screen());
     h.wait_for("fake-agent finished", 8);
+    h.quit();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_question_after_new_work_is_told() {
+    let dir = temp_dir("question");
+    let cfg_dir = dir.join("cfg/aiparty");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::create_dir_all(dir.join("claude/sessions")).unwrap();
+    // Rings, goes on by itself, then asks something no pattern matches.
+    std::fs::write(
+        dir.join("agent.sh"),
+        r#"
+say() { echo "{\"pid\": $$, \"status\": \"$1\"}" > "$CLAUDE_CONFIG_DIR/sessions/$$.json"; }
+say idle
+sleep 3
+printf 'hello\a\n'
+sleep 9
+say busy
+for i in 1 2 3 4 5 6; do echo "step $i"; sleep 0.5; done
+say waiting
+echo 'Tea or coffee?'
+sleep 60
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        cfg_dir.join("config.toml"),
+        format!(
+            r#"
+[notifications]
+desktop = false
+bell = false
+cooldown_secs = 0
+
+[[profile]]
+name = "shell"
+command = ""
+
+[[profile]]
+name = "fake-agent"
+command = "/bin/sh"
+args = ["{}"]
+icon = "*"
+briefing = "none"
+"#,
+            dir.join("agent.sh").display()
+        ),
+    )
+    .unwrap();
+    let claude = dir.join("claude");
+    let env = [("CLAUDE_CONFIG_DIR", claude.to_str().unwrap())];
+    let h = Harness::start_with(&dir, &dir, &[], &env);
+    h.send(b"\x1bt");
+    h.wait_for("fake-agent", 3);
+    h.text("fake");
+    h.send(ENTER);
+    h.wait_gone("New tab", 3);
+    h.send(ALT_LEFT);
+    h.wait_for("fake-agent needs attention", 12);
+    h.wait_for("fake-agent is waiting for input", 15);
     h.quit();
     let _ = std::fs::remove_dir_all(&dir);
 }

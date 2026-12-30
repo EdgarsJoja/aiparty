@@ -234,11 +234,15 @@ impl TaskList {
             .any(|t| t.state == TaskState::Claimed && t.is_owner(tab))
     }
 
-    /// A tab can rest without the user: its task is in review, or its own
+    /// A tab can rest without the user: its task is checked or reviewed, or its own
     /// review is missing, of which aiparty reminds it (see `remind_reviewers`).
     pub fn others_go_on(&self, tab: TabId) -> bool {
         let asked = |r: &Review| r.verdict.is_none() && r.by.as_ref().is_some_and(|w| w.tab == Some(tab));
-        let in_review = |t: &Task| t.state == TaskState::Review && (t.is_owner(tab) || t.reviews.iter().any(asked));
+        let in_review = |t: &Task| {
+            // Not if a review waits for the user to open a reviewer.
+            let runs = t.is_checking() || t.reviews.iter().all(|r| r.by.is_some());
+            t.state == TaskState::Review && (t.is_owner(tab) && runs || t.reviews.iter().any(asked))
+        };
         !self.has_claimed(tab) && self.tasks.iter().any(in_review)
     }
 

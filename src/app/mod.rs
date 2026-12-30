@@ -13,6 +13,7 @@ use regex::Regex;
 
 use crate::Cli;
 use crate::action::Action;
+use crate::claude_sessions::Activity;
 use crate::config::{BriefingMode, Config};
 use crate::event::{AppEvent, TabId, spawn_input_thread};
 use crate::ipc::{self, Op, Response};
@@ -1213,13 +1214,16 @@ impl App {
                     tab.stopped.get_or_insert_with(|| Stopped::new(now, None)).bell = true;
                 }
                 if let Some(stopped) = &mut tab.stopped {
-                    stopped.seen |= visible;
                     if stopped.activity.is_none_or(|(_, t)| now.duration_since(t) >= ASK_AGENT) {
                         let fg = s.foreground_command().and_then(|(pid, _)| u32::try_from(pid).ok());
                         let mut pids = [fg, s.child_pid()].into_iter().flatten();
                         stopped.activity = Some((pids.find_map(crate::claude_sessions::activity), now));
                     }
+                    // Seen at rest: while its sub-agents work there is more to come.
+                    let busy = matches!(stopped.activity, Some((Some(Activity::Busy), _)));
+                    stopped.seen |= visible && !busy;
                 }
+                let question = tab.stopped.as_ref().map(|_| prompt_id(&s.live_screen_text()));
                 let verdict = match &tab.stopped {
                     Some(p) => Stop {
                         quiet: now.saturating_duration_since(p.at),
@@ -1227,13 +1231,16 @@ impl App {
                         prompt: p.prompt,
                         bell: p.bell,
                         activity: p.activity.and_then(|(a, _)| a),
-                        queued: ws
-                            .messages
-                            .iter()
-                            .any(|m| m.to == tab.id && m.state == MsgState::Queued),
+                        queued: tab.draft == 0
+                            && tab.away.is_none()
+                            && ws
+                                .messages
+                                .iter()
+                                .any(|m| m.to == tab.id && m.state == MsgState::Queued),
                         handed_on: self.cfg.messaging.enabled && ws.tasks.others_go_on(tab.id) && !tab.user_led(),
                         handed_over: tab.handed_over && !ws.tasks.has_claimed(tab.id),
                         told: tab.told(),
+                        same_question: tab.told() && question == tab.asked,
                     }
                     .verdict(min_run),
                     None => Verdict::Wait,
@@ -1246,6 +1253,9 @@ impl App {
                     if stopped.prompt || new != AgentStatus::NeedsInput {
                         tab.last_event = Some((k, stopped.at));
                     }
+                    // A bell may ring for anything, so it is no question we know.
+                    let asks = stopped.prompt || matches!(stopped.activity, Some((Some(Activity::Waiting), _)));
+                    tab.asked = question.filter(|_| asks);
                     let visible = visible || stopped.seen;
                     changed = true;
                     if !visible {

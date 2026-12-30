@@ -63,15 +63,8 @@ impl App {
         let titles: Vec<String> = ws.tabs.iter().map(|t| t.title.clone()).collect();
         let resolve = |q: &str| messaging::resolve_tab(&titles, q);
         let me = ws.tabs[ti].id;
-        // Whoever gave it the task, or wants the review, hears of it. One it
-        // made for itself is only a step of its work.
-        let hands_over = match &op {
-            Op::Task {
-                task: TaskOp::Done { id, .. },
-            } => ws.tasks.get(*id).is_some_and(|t| t.by.tab != Some(me)),
-            Op::Review { review } => !matches!(review, ReviewOp::Show { .. }),
-            _ => false,
-        };
+        // Whoever has to act on a verdict hears of it (see `settle`).
+        let hands_over = matches!(&op, Op::Review { review } if !matches!(review, ReviewOp::Show { .. }));
         let result = match op {
             Op::Ask { tab, body, timeout_s } => match resolve(&tab) {
                 Ok(i) => match self.ask(wi, ti, i, body, timeout_s, reply) {
@@ -139,7 +132,7 @@ impl App {
             _ => Err("not supported".into()),
         };
         if hands_over && result.is_ok() {
-            self.workspaces[wi].tabs[ti].handed_over = true;
+            self.hands_over(wi, me);
         }
         Some(match result {
             Ok(t) => Response::ok(t),
@@ -324,16 +317,26 @@ impl App {
 
     // ----------------------------------------------------------------- tasks
 
+    /// Others go on with a tab's work, or know of it: it may rest unnoticed.
+    fn hands_over(&mut self, wi: usize, id: TabId) {
+        if let Some(t) = self.workspaces[wi].tabs.iter_mut().find(|t| t.id == id) {
+            t.handed_over = true;
+        }
+    }
+
     /// Tell a tab's agent something about a task (shells aren't told).
-    fn task_notice(&mut self, wi: usize, from: Option<TabId>, to: Option<TabId>, body: String) {
+    /// Returns whether it was told.
+    fn task_notice(&mut self, wi: usize, from: Option<TabId>, to: Option<TabId>, body: String) -> bool {
         let ws = &self.workspaces[wi];
         let Some(tab) = ws.tabs.iter().find(|t| Some(t.id) == to) else {
-            return;
+            return false;
         };
-        if to != from && self.listens(tab) && self.cfg.messaging.enabled {
+        let tell = to != from && self.listens(tab) && self.cfg.messaging.enabled;
+        if tell {
             let id = tab.id;
             self.enqueue(wi, NewMessage::new(from, id, body));
         }
+        tell
     }
 
     fn task_for_you(&self, wi: usize, id: u64) -> (Option<TabId>, String) {
@@ -380,18 +383,25 @@ impl App {
         }
         let ready = self.workspaces[wi].tasks.done(id, who, result)?;
         let task = self.workspaces[wi].tasks.get(id);
-        let mine = task.filter(|t| who.is_some() && t.by.tab.is_none() && ready.is_empty());
-        if let Some(title) = mine.map(|t| t.title.clone()) {
-            let hint = self.keymap.hint(Action::TaskBoard);
-            let body = format!("its result is on the task board ({hint})");
-            self.tell_user(who, NotifyKind::Finished, &format!("Done: {title}"), &body);
+        // One it made for itself is only a step of its work.
+        let given = task.filter(|t| t.by.tab != who).map(|t| t.title.clone());
+        let (text, told) = self.task_finished(wi, id, who, ready);
+        if let (Some(title), Some(tab)) = (given, who) {
+            if !told {
+                let hint = self.keymap.hint(Action::TaskBoard);
+                let body = format!("its result is on the task board ({hint})");
+                self.tell_user(who, NotifyKind::Finished, &format!("Done: {title}"), &body);
+            }
+            self.hands_over(wi, tab);
         }
-        Ok(self.task_finished(wi, id, who, ready))
+        Ok(text)
     }
 
     /// Tell those concerned that a task is done and `ready` can start.
-    fn task_finished(&mut self, wi: usize, id: u64, who: Option<TabId>, ready: Vec<u64>) -> String {
+    /// Also returns whether any agent was told.
+    fn task_finished(&mut self, wi: usize, id: u64, who: Option<TabId>, ready: Vec<u64>) -> (String, bool) {
         self.tasks_changed();
+        let mut told = false;
         let mut text = format!("task #{id} is done");
         if !ready.is_empty() {
             text.push_str(&format!("; can start now: {}", crate::collab::ids(&ready)));
@@ -401,13 +411,13 @@ impl App {
             if !t.result.is_empty() {
                 body.push_str(&format!("\nResult: {}", t.result));
             }
-            self.task_notice(wi, who, t.by.tab, body);
+            told |= self.task_notice(wi, who, t.by.tab, body);
         }
         for r in ready {
             let (to, body) = self.task_for_you(wi, r);
-            self.task_notice(wi, who, to, body);
+            told |= self.task_notice(wi, who, to, body);
         }
-        text
+        (text, told)
     }
 
     // --------------------------------------------------------------- reviews
@@ -450,6 +460,8 @@ impl App {
                 &format!("open a tab with the role {missing}"),
                 Level::Warning,
             );
+        } else if self.cfg.messaging.enabled {
+            self.hands_over(wi, who);
         }
         Ok(text)
     }
@@ -654,7 +666,7 @@ impl App {
                 if let Some(to) = owner.filter(|_| owner != task.by.tab) {
                     self.verdict_notice(wi, from, Some(to), format!("Task #{id} passed its {gate} and is done."));
                 }
-                let text = self.task_finished(wi, id, from, ready);
+                let (text, _) = self.task_finished(wi, id, from, ready);
                 let work = self.workspaces[wi].tasks.get(id).and_then(|t| t.work.as_ref());
                 let next = match work {
                     Some(w) => match &w.worktree {
@@ -685,7 +697,7 @@ impl App {
                     "Task #{id} ({}) isn't done yet: its {gate} ask for changes.\n\n{findings}\n\n{next}",
                     task.title
                 );
-                self.verdict_notice(wi, from, owner, body);
+                let told = self.verdict_notice(wi, from, owner, body);
                 if stuck {
                     let hint = self.keymap.hint(Action::TaskBoard);
                     self.tell_user(
@@ -694,6 +706,14 @@ impl App {
                         &format!("Task #{id} needs you"),
                         &format!("it was sent back too often; decide on the task board ({hint})"),
                     );
+                } else if !told {
+                    let hint = self.keymap.hint(Action::TaskBoard);
+                    self.tell_user(
+                        owner,
+                        NotifyKind::NeedsInput,
+                        &format!("Task #{id} needs changes"),
+                        &format!("its agent couldn't be told; see the task board ({hint})"),
+                    );
                 }
                 format!("saved; task #{id} goes back to its owner")
             }
@@ -701,14 +721,16 @@ impl App {
     }
 
     /// From a reviewer, or (the checks have no tab) from aiparty itself.
-    fn verdict_notice(&mut self, wi: usize, from: Option<TabId>, to: Option<TabId>, body: String) {
+    fn verdict_notice(&mut self, wi: usize, from: Option<TabId>, to: Option<TabId>, body: String) -> bool {
         if from.is_some() {
             return self.task_notice(wi, from, to, body);
         }
         let tab = self.workspaces[wi].tabs.iter().find(|t| Some(t.id) == to);
-        if let Some(id) = tab.filter(|t| self.listens(t)).map(|t| t.id) {
+        let id = tab.filter(|t| self.listens(t)).map(|t| t.id);
+        if let Some(id) = id {
             self.enqueue_result(wi, id, format!("[aiparty] {body}"));
         }
+        id.is_some()
     }
 
     /// Notify the user about a tab's task. At least a toast, even if that tab
@@ -1452,6 +1474,43 @@ mod tests {
         task(&mut app, ids[0], done(2));
         assert!(app.workspaces[0].tabs[0].handed_over);
         assert!(!app.workspaces[0].tasks.has_claimed(ids[0]));
+    }
+
+    #[test]
+    fn the_user_hears_of_a_task_if_no_agent_does() {
+        let (mut app, ids) = app();
+        let who = |app: &App, i: usize| App::who(&app.workspaces[0].tabs[i]);
+        let user = Who {
+            tab: None,
+            name: "the user".into(),
+        };
+        let (a, b, shell) = (who(&app, 0), who(&app, 1), who(&app, 3));
+        let tasks = &mut app.workspaces[0].tasks;
+        let mut add = |title: &str, after, owner, by| tasks.add(title, "", after, owner, by).unwrap();
+        add("from a shell", vec![], Some(a.clone()), shell);
+        add("chain ends", vec![], Some(a.clone()), user.clone());
+        add("for nobody", vec![2], None, user.clone());
+        add("chain goes on", vec![], Some(a.clone()), user.clone());
+        add("for b", vec![4], Some(b.clone()), user);
+        add("from b", vec![], Some(a), b);
+        let mut told = |id: u64, messages: bool| {
+            app.cfg.messaging.enabled = messages;
+            app.workspaces[0].tabs[0].handed_over = false;
+            let before = app.notifier.log.len();
+            let me = App::who(&app.workspaces[0].tabs[0]);
+            app.workspaces[0].tasks.claim(Some(id), me, true).unwrap();
+            app.finish_task(0, id, Some(ids[0]), "did it").unwrap();
+            assert!(app.workspaces[0].tabs[0].handed_over);
+            app.notifier
+                .log
+                .iter()
+                .skip(before)
+                .any(|l| l.title.starts_with("Done: "))
+        };
+        assert!(told(1, true));
+        assert!(told(2, true));
+        assert!(!told(4, true));
+        assert!(told(6, false));
     }
 
     #[test]
